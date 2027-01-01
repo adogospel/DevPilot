@@ -1,6 +1,6 @@
 # DevPilot
 
-DevPilot prépare l’orchestration locale de projets avec Codex. La phase 1 vérifie la communication entre une CLI TypeScript et le serveur officiel Codex sur Windows. DevPilot est un projet indépendant.
+DevPilot prépare l’orchestration locale de projets avec Codex. La phase 1 vérifie la communication avec le serveur officiel. La phase 2 importe un manifeste, enchaîne des tours simulés et exécute les contrôles locaux approuvés. DevPilot est un projet indépendant.
 
 ## Installation locale
 
@@ -24,9 +24,30 @@ npm.cmd run devpilot -- doctor --json
 
 `doctor` affiche les versions, l’état de connexion et les métadonnées de quota accessibles. Il distingue les capacités confirmées, absentes et non vérifiées. Il effectue uniquement des appels de métadonnées et laisse les fenêtres et réinitialisations inconnues à `null`. L’option `--codex` accepte le chemin absolu du binaire natif si la recherche dans le `PATH` échoue.
 
-La sortie `--json` porte un champ `schemaVersion`. Le code de sortie `0` indique un diagnostic sain ou une démonstration réussie, `1` un blocage ou un échec, `2` un usage invalide et `130` l’annulation externe d’une démonstration en cours.
+La sortie `--json` porte un champ `schemaVersion`. Le code de sortie `0` indique que la commande a réussi, `1` signale un blocage ou un échec, `2` un usage invalide et `130` une interruption externe confirmée.
 
 Le smoke test réel est facultatif. Il requiert un profil Codex dédié, une connexion ChatGPT et une autorisation explicite de consommation du quota. La procédure et les cas de dépannage sont décrits dans le [guide Windows](docs/windows.md).
+
+## Exécuter un plan séquentiel
+
+Copier la démo dans un dossier jetable distinct du dépôt DevPilot. Depuis le dépôt DevPilot après compilation, exécuter les commandes suivantes.
+
+```powershell
+$demoProject = Join-Path $env:TEMP ('DevPilot-phase-2-' + [guid]::NewGuid().ToString('N'))
+Copy-Item -LiteralPath examples/phase-2-demo -Destination $demoProject -Recurse
+$approval = node dist/packages/cli/src/main.js init --project-dir $demoProject --dry-run --json | ConvertFrom-Json
+$approval.order
+node dist/packages/cli/src/main.js init --project-dir $demoProject --approve $approval.digest
+npm.cmd run devpilot -- plan --project phase-2-demo
+npm.cmd run devpilot -- start --project phase-2-demo --dry-run
+npm.cmd run devpilot -- start --project phase-2-demo
+npm.cmd run devpilot -- status --project phase-2-demo
+npm.cmd run devpilot -- report --project phase-2-demo
+```
+
+L’aperçu affiche le plan, les commandes, leur portée et l’empreinte à approuver. Une phase se termine après un statut terminal correspondant au tour courant et l’obtention des preuves indépendantes requises. La démo s’exécute en mode simulé et vérifie réellement les trois commandes du manifeste. Le stockage local, les règles d’approbation et les cas bloquants sont détaillés dans le [guide du moteur séquentiel](docs/workflow.md).
+
+Pour rejouer la démo, réutiliser le premier dossier jetable ou choisir un autre ID dans le manifeste d’une nouvelle copie.
 
 ## Vérifications et suivi
 

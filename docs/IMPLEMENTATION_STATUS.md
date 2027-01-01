@@ -38,4 +38,36 @@
 - `1bb2c8f` — `feat(cli): add diagnostics and disposable Codex demos`
 - Le commit `docs: record phase 1 validation` ajoute le bilan et les guides.
 
-Branche dédiée `devpilot/phase-1` sur le dépôt GitHub indiqué par l’auteur. Le prochain jalon facultatif est le smoke test sur Windows 11 avec une session ChatGPT dédiée et le quota réel explicitement autorisé. La phase 2 attend une demande explicite.
+Branche dédiée `devpilot/phase-1` sur le dépôt GitHub indiqué par l’auteur. Le smoke test sur Windows 11 avec une session ChatGPT dédiée et le quota réel explicitement autorisé reste facultatif.
+
+## Phase 2 — Plan de développement et moteur séquentiel
+
+**Statut** — Implémentée et validée sur Windows avec Codex simulé et des commandes de validation exécutées réellement. Le moteur exécute un seul run à la fois, dans le dossier explicitement approuvé.
+
+| Livrable | Preuve |
+| --- | --- |
+| Import du plan | Manifeste et Markdown contrôlés. Les IDs, dépendances, cycles, chemins, exécutables et scripts npm sont validés. L’approbation locale lie l’empreinte à la portée, aux bindings des contrôles et au préfixe importé. |
+| Moteur séquentiel | Un thread par run et un tour par phase. La phase suivante attend le statut terminal attendu et la validation de tous les critères requis. |
+| Runner indépendant | Commandes et arguments approuvés, délai et sortie bornés, code de retour et durée réels, empreinte Git lorsque disponible. Un échec du modèle, du contrôle ou de la validation humaine bloque la suite. |
+| CLI et état | `init`, `plan`, `start`, `status`, `report` et `--dry-run`. Verrou local et derniers états hors dépôt. Sorties JSON versionnées et rapport Markdown. |
+| Démonstration | [Exemple à trois phases](../examples/phase-2-demo/SPECIFICATION.md) avec des contrôles npm et Node. Le [guide de la phase 2](workflow.md) décrit les commandes et leur portée. |
+
+### Vérifications exécutées
+
+| Vérification | Résultat |
+| --- | --- |
+| `npm.cmd run lint`, `npm.cmd run typecheck` et `npm.cmd run build` | Réussis. |
+| `npm.cmd test` | 36 tests réussis. La suite couvre les phases 1 et 2, la sélection, le refus des plans invalides, deux projets et sessions distincts, la validation humaine, la concurrence et le timeout du processus de contrôle. |
+| CLI compilée avec deux projets jetables | Le run nominal a obtenu trois phases `completed`. Après un tour `completed` et un contrôle en échec, l’autre run a affiché `failed, pending, pending`. Les rapports et les sessions sont restés distincts. L’aperçu n’a créé aucun run. |
+| Approbation et manifestes avec la CLI | Consentement manquant et cycle refusés. Une modification de la spécification a bloqué le démarrage. L’empreinte d’approbation a refusé un script npm modifié après aperçu. |
+| CLI compilée avec dépôt Git jetable | Branche enregistrée, trois empreintes Git visibles dans le rapport, nouvel état sale refusé avant la création d’un autre run. |
+
+### Commits et suite
+
+- `5c316ee` — `feat(plan): validate scoped phase manifests`
+- `f76b75c` — `feat(workflow): enforce sequential phase validation`
+- `07d2dc0` — `test(codex): stabilize simulator deadlines on Windows`
+- `e708a96` — `feat(cli): expose approved sequential workflows`
+- Le commit `docs: record phase 2 validation` ajoute le bilan et le guide.
+
+Branche dédiée `devpilot/phase-2`. Le mode séquentiel reste simulé. Les snapshots locaux servent à l’affichage et au rapport. La phase 3 doit ajouter SQLite, la gestion des quotas et la réconciliation après incident sur demande explicite.
