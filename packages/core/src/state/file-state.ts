@@ -18,8 +18,16 @@ const registrationSchema = z.strictObject({
   imported: z.array(projectIdSchema),
   branch: z.string().nullable(), remoteHash: z.string().nullable(),
   bindings: z.record(projectIdSchema, z.record(projectIdSchema, bindingSchema)),
+  validationSeal: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 });
 export type Registration = z.infer<typeof registrationSchema>;
+
+export function approvalDigest(registration: Registration, seal = registration.validationSeal !== undefined): string {
+  const { version, project, root, digest, branch, remoteHash, bindings, imported, validationSeal } = registration;
+  return createHash('sha256').update(JSON.stringify([
+    version, project, root, digest, branch, remoteHash, bindings, imported, ...(seal ? [validationSeal] : []),
+  ])).digest('hex');
+}
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const controlSchema = z.enum(['pause', 'stop']);
@@ -155,7 +163,7 @@ export class FileState {
       db.prepare('INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET plan_hash=excluded.plan_hash')
         .run(registration.project, registration.root, registration.digest, registration.approvedAt);
       db.prepare('INSERT INTO approvals VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET scope_hash=excluded.scope_hash, decided_at=excluded.decided_at, payload=excluded.payload')
-        .run(registration.project, registration.digest, registration.approvedAt, JSON.stringify(registration));
+        .run(registration.project, approvalDigest(registration), registration.approvedAt, JSON.stringify(registration));
     }));
   }
 
@@ -213,19 +221,25 @@ export class FileState {
       .run(run.id, run.project, run.status, run.startedAt, run.finishedAt, at, payload);
     db.prepare('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?,?,?)')
       .run(run.id, run.currentPhase, run.thread?.id ?? null, runtime?.revision ?? null, runtime?.pending?.kind ?? null, at);
-    const phaseRow = db.prepare('INSERT OR REPLACE INTO phases VALUES (?,?,?,?,?)');
-    const turnRow = db.prepare('INSERT OR REPLACE INTO turns VALUES (?,?,?,?,?,?,?,?)');
-    const checkRow = db.prepare('INSERT OR REPLACE INTO checks VALUES (?,?,?,?,?,?,?,?)');
+    const phaseRow = db.prepare('INSERT OR REPLACE INTO phases VALUES (?,?,?,?,?,?)');
+    const turnRow = db.prepare('INSERT OR REPLACE INTO turns VALUES (?,?,?,?,?,?,?,?,?)');
+    const checkRow = db.prepare('INSERT OR REPLACE INTO checks VALUES (?,?,?,?,?,?,?,?,?)');
+    const removeChecks = db.prepare('DELETE FROM checks WHERE run_id=? AND phase_id=?');
     for (const [index, phase] of run.phases.entries()) {
-      phaseRow.run(run.id, phase.id, index, phase.status, phase.attempts ?? 0);
-      for (const { attempt, result } of phase.turnHistory ?? []) {
-        turnRow.run(run.id, phase.id, attempt, result.threadId, result.turnId, result.status, result.failure, at);
+      phaseRow.run(run.id, phase.id, index, phase.status, phase.attempts ?? 0, phase.repair?.attempts ?? 0);
+      for (const { attempt, result, kind } of phase.turnHistory ?? []) {
+        turnRow.run(run.id, phase.id, attempt, result.threadId, result.turnId, result.status, result.failure, at, kind ?? 'implementation');
       }
       if (runtime?.pending?.kind === 'turn' && runtime.pending.phase === phase.id) {
-        turnRow.run(run.id, phase.id, phase.attempts ?? 1, run.thread?.id ?? null, runtime.pending.id, 'pending', null, at);
+        turnRow.run(run.id, phase.id, phase.attempts ?? 1, run.thread?.id ?? null, runtime.pending.id, 'pending', null, at,
+          phase.repair?.pending ? 'repair' : 'implementation');
       }
-      for (const [checkIndex, check] of phase.checks.entries()) {
-        checkRow.run(run.id, phase.id, check.checkId, checkIndex, check.exitCode, check.durationMs, check.outcome, check.revision);
+      removeChecks.run(run.id, phase.id);
+      for (const { attempt, checks } of [...(phase.repair?.rounds ?? []), { attempt: phase.repair?.attempts ?? 0, checks: phase.checks }]) {
+        for (const check of checks) {
+          checkRow.run(run.id, phase.id, check.checkId, attempt, check.exitCode, check.durationMs, check.outcome,
+            check.revision, check.diagnostic ? JSON.stringify(check.diagnostic) : null);
+        }
       }
     }
     if (runtime?.quota && runtime.observedAt) {

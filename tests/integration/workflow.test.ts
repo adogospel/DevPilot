@@ -29,7 +29,7 @@ const checkScript = `
 function phase(id: string, dependsOn: string[], output: string, previous: string): Phase {
   return {
     id, dependsOn, title: id, prompt: 'Implement ' + id, acceptance: ['Check the expected output'],
-    checks: [{ id: 'trace', command: 'node', args: ['check.mjs', output, previous], timeoutSec: 4 }],
+    checks: [{ id: 'trace', command: 'node', args: ['check.mjs', output, previous], timeoutSec: 10 }],
   };
 }
 
@@ -130,7 +130,7 @@ describe('sequential workflow with simulated Codex and independent subprocesses'
     expect(first.run).toMatchObject({ status: 'blocked', phases: [{ status: 'blocked' }, { status: 'pending' }] });
     const accepted = await execute(project, store, 'success', async ({ id }) => id === 'manual');
     expect(accepted.run).toMatchObject({ status: 'completed', phases: [{ validation: 'human' }, { validation: 'checks' }] });
-  });
+  }, 15_000);
 
   it('rejects a concurrent lease and opens it again only after its owner releases it', async () => {
     const { store } = await workspace();

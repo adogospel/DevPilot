@@ -8,7 +8,8 @@ import type { CheckEvidence } from '../validation/checks.js';
 import { DevPilotError, safeError } from '../../../shared/src/errors.js';
 import { redactText } from '../../../shared/src/redact.js';
 import { shiftPhase } from './sequence.js';
-import type { PhaseState, RunSnapshot } from './sequence.js';
+import type { PhaseState, RecordedCheck, RunSnapshot } from './sequence.js';
+import { planRepair, repairPrompt } from './repair.js';
 
 type Runtime = NonNullable<RunSnapshot['runtime']>;
 type Control = 'pause' | 'stop' | null;
@@ -30,6 +31,7 @@ export interface SequenceOptions {
   pollMs?: number;
   reconcile?: boolean;
   autoRecover?: boolean;
+  repairEnabled?: boolean;
 }
 
 export function makeRuntime(scopeHash: string | null = null, scenario = 'success'): Runtime {
@@ -88,8 +90,13 @@ class Sequence {
         }
         if (state.status === 'pending') await this.change(state, 'running');
         await this.options.verify(this.signal);
-        await this.completeTurn(phase, state, completed);
-        await this.validate(phase, state);
+        do {
+          await this.completeTurn(phase, state, completed);
+          const failure = await this.validate(phase, state);
+          if (!failure) break;
+          planRepair(state, failure, this.options.project.plan.policy, this.options.repairEnabled === true);
+          await this.change(state, 'repairing');
+        } while (true);
         this.active = undefined;
       }
       this.run.status = 'completed';
@@ -249,7 +256,8 @@ class Sequence {
       await this.guard();
       const thread = await this.attachThread(state);
       await this.guard();
-      let prompt = buildPrompt(this.options.project, phase, completed);
+      const repair = state.repair?.pending;
+      let prompt = repair ? repairPrompt(phase, repair) : buildPrompt(this.options.project, phase, completed);
       if (result) {
         prompt = 'Resume only unfinished work from the recorded turn. Preserve existing changes and review the last result.\n' + prompt;
       }
@@ -301,8 +309,16 @@ class Sequence {
         (this.runtime.pending?.id && this.runtime.pending.id !== result.turnId)) {
       throw new DevPilotError('protocol', 'The terminal event does not match the saved turn.');
     }
+    const repair = state.repair;
+    const kind = repair?.pending ? 'repair' : 'implementation';
     state.turn = result;
-    (state.turnHistory ??= []).push({ attempt: state.attempts ?? 1, result });
+    (state.turnHistory ??= []).push({ attempt: state.attempts ?? 1, result, kind });
+    if (repair?.pending && !result.approvalRefused && (
+      result.status === 'completed' || (result.status === 'failed' && result.failure !== 'quota' && result.failure !== 'authentication')
+    )) {
+      repair.attempts++;
+      repair.pending = null;
+    }
     this.runtime.pending = null;
     await this.save();
     if (!this.signal.aborted) {
@@ -311,28 +327,32 @@ class Sequence {
     }
   }
 
-  private async validate(phase: Phase, state: PhaseState): Promise<void> {
+  private async validate(phase: Phase, state: PhaseState): Promise<RecordedCheck | null> {
+    await this.options.verify(this.signal);
+    const savedFailure = state.checks.find(({ outcome }) => outcome !== 'passed');
+    if (savedFailure) return savedFailure;
     for (const check of phase.checks.slice(state.checks.length)) {
       await this.guard();
       await this.options.verify(this.signal);
+      const revision = await this.options.revision?.(this.signal) ?? this.runtime.revision;
+      if (revision !== this.runtime.revision) throw new DevPilotError('permission', 'The worktree changed before validation.');
       this.runtime.pending = { kind: 'check', phase: state.id, id: check.id };
       await this.save();
       const evidence = await this.options.check(phase, check, this.signal);
-      state.checks.push({ ...evidence, command: check.command, args: check.args.map(redactText) });
+      const recorded: RecordedCheck = { ...evidence, revision: evidence.revision ?? revision,
+        command: check.command, args: check.args.map(redactText) };
+      state.checks.push(recorded);
       this.releasable &&= evidence.stopped;
       if (evidence.stopped) this.runtime.pending = null;
       await this.save();
-      if (evidence.stopped && !this.signal.aborted) {
-        await this.capture();
-        await this.save();
-      }
       await this.guard();
+      if (!evidence.stopped) throw new DevPilotError('permission', 'The validation process has no confirmed stop.');
+      await this.options.verify(this.signal);
+      const after = await this.options.revision?.(this.signal) ?? revision;
+      if (after !== revision) throw new DevPilotError('permission', 'The worktree changed during validation.');
       if (evidence.outcome !== 'passed' || evidence.exitCode !== 0 || !evidence.stopped) {
-        throw new DevPilotError(evidence.outcome === 'timedOut' ? 'timeout' : 'remote', 'Validation failed: ' + check.id + '.');
+        return recorded;
       }
-    }
-    if (state.checks.some(({ outcome }) => outcome !== 'passed')) {
-      throw new DevPilotError('remote', 'A saved validation check failed.');
     }
     if (phase.humanValidation) {
       await this.change(state, 'waitingApproval');
@@ -344,6 +364,7 @@ class Sequence {
     await this.guard();
     state.validation = phase.humanValidation ? 'human' : 'checks';
     await this.change(state, 'completed');
+    return null;
   }
 
   private async ready(state: PhaseState): Promise<void> {
@@ -386,7 +407,7 @@ class Sequence {
       this.runtime.nextCheckAt = null;
       this.runtime.waitingFor = null;
       this.run.status = 'running';
-      if (state.status === 'waitingQuota') await this.change(state, 'running');
+      if (state.status === 'waitingQuota') await this.change(state, state.repair?.pending ? 'repairing' : 'running');
       else await this.save();
       return;
     }

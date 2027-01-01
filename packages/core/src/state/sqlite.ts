@@ -20,6 +20,11 @@ const migrations = [
     'CREATE TABLE quota_snapshots (run_id TEXT NOT NULL REFERENCES runs(id), observed_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,observed_at)) STRICT',
     'CREATE TABLE publications (run_id TEXT NOT NULL REFERENCES runs(id), phase_id TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(run_id,phase_id)) STRICT',
   ],
+  [
+    'ALTER TABLE phases ADD COLUMN repair_attempts INTEGER NOT NULL DEFAULT 0',
+    "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'implementation'",
+    'ALTER TABLE checks ADD COLUMN diagnostic TEXT',
+  ],
 ];
 
 export function transaction<T>(db: DatabaseSync, action: () => T): T {

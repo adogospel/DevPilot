@@ -23,6 +23,7 @@ export function runProcess(invocation: Invocation, options: {
   maxOutputBytes: number;
   signal?: AbortSignal;
   onStdout?: (data: Buffer) => void;
+  onStderr?: (data: Buffer) => void;
 }): Promise<ProcessResult> {
   const started = performance.now();
   if (options.signal?.aborted) {
@@ -88,6 +89,7 @@ export function runProcess(invocation: Invocation, options: {
     child.stderr.on('data', (data: Buffer) => {
       outputBytes += data.length;
       if (outputBytes > options.maxOutputBytes) stop('outputLimit');
+      else if (!reason) options.onStderr?.(data);
     });
   });
 }

@@ -8,6 +8,8 @@ import { localPath, projectFile, readText, within } from '../planning/plan.js';
 import type { LoadedPlan } from '../planning/plan.js';
 import { DevPilotError } from '../../../shared/src/errors.js';
 import { runProcess } from './subprocess.js';
+import { classifyCheck } from './diagnostics.js';
+import type { Diagnostic } from './diagnostics.js';
 
 const noValidation = /^(?:git|gh|cmd|powershell|pwsh|bash|sh|zsh|fish|wscript|cscript|npx|curl|wget)(?:\.exe)?$/iu;
 const shellShim = /\.(?:cmd|bat|ps1)$/iu;
@@ -26,6 +28,7 @@ export interface CheckEvidence extends CheckResult {
   stopped: boolean;
   reason: 'timeout' | 'aborted' | 'outputLimit' | 'spawnError' | null;
   revision: string | null;
+  diagnostic?: Diagnostic | null;
 }
 
 function checkFileName(argument: string): string {
@@ -121,10 +124,18 @@ export async function resolveChecks(project: LoadedPlan, find: FindTool): Promis
 
 export async function runCheck(check: Check, binding: CheckBinding, cwd: string, revision: string | null,
   signal: AbortSignal): Promise<CheckEvidence> {
+  const limit = 16 * 1024;
+  let sample = Buffer.alloc(0);
+  const capture = (data: Buffer) => {
+    sample = data.length >= limit ? Buffer.from(data.subarray(data.length - limit)) :
+      Buffer.concat([sample.subarray(Math.max(0, sample.length + data.length - limit)), data]);
+  };
   const result = await runProcess({ file: binding.file, args: [...binding.prefix, ...check.args] }, {
-    cwd, timeoutMs: check.timeoutSec * 1_000, maxOutputBytes: 8 * 1024 * 1024, signal,
+    cwd, timeoutMs: check.timeoutSec * 1_000, maxOutputBytes: 8 * 1024 * 1024, signal, onStdout: capture, onStderr: capture,
   });
-  const outcome = result.reason === 'timeout' ? 'timedOut' : result.reason ? 'blocked' : result.code === 0 ? 'passed' : 'failed';
+  const diagnostic = classifyCheck(check, result, sample.toString('utf8'), cwd);
+  const outcome = result.reason === 'timeout' ? 'timedOut' :
+    result.reason || diagnostic?.category === 'noTests' ? 'blocked' : result.code === 0 ? 'passed' : 'failed';
   return { checkId: check.id, outcome, exitCode: result.code, durationMs: result.ms, outputBytes: result.outputBytes,
-    reason: result.reason, stopped: result.stopped, revision };
+    reason: result.reason, stopped: result.stopped, revision, diagnostic };
 }
