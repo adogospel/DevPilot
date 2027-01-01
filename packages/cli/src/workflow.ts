@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -7,12 +8,15 @@ import { AppServerAdapter } from '../../codex-adapter/src/app-server.js';
 import type { Phase } from '../../core/src/contracts.js';
 import { makeRun, runSequence } from '../../core/src/orchestration/sequence.js';
 import type { RunSnapshot } from '../../core/src/orchestration/sequence.js';
+import { makeRuntime } from '../../core/src/orchestration/runner.js';
 import { buildPrompt, importedPrefix, loadPlan, within } from '../../core/src/planning/plan.js';
 import type { LoadedPlan } from '../../core/src/planning/plan.js';
 import { FileState } from '../../core/src/state/file-state.js';
 import type { Registration } from '../../core/src/state/file-state.js';
+import type { RunControl } from '../../core/src/state/file-state.js';
 import { resolveChecks, runCheck } from '../../core/src/validation/checks.js';
 import { inspectGit } from '../../core/src/validation/git-evidence.js';
+import { workspaceRevision } from '../../core/src/validation/workspace-revision.js';
 import { DevPilotError, safeError } from '../../shared/src/errors.js';
 import { safeChildEnv } from '../../shared/src/process-env.js';
 import { redactText } from '../../shared/src/redact.js';
@@ -36,6 +40,8 @@ interface TargetOptions extends Options {
 
 interface StartOptions extends TargetOptions {
   interactive?: boolean;
+  scenario?: string;
+  detach?: boolean;
 }
 
 function output(command: string, data: object): void {
@@ -182,7 +188,31 @@ async function showPlan(options: TargetOptions): Promise<void> {
   else printPreview(view);
 }
 
-async function start(options: StartOptions): Promise<void> {
+const runningStates = new Set(['running', 'recovering', 'waitingQuota', 'paused']);
+const simulatorScenarios = ['success', 'quota', 'unknown-quota', 'offline-once', 'auth-once', 'disconnect-once', 'slow'];
+
+async function launchSupervisor(options: StartOptions, command: 'start' | 'resume'): Promise<void> {
+  if (options.interactive) throw new DevPilotError('configuration', 'A detached supervisor cannot ask interactive questions.');
+  const state = await FileState.open();
+  await resolveApproved(state, options.project);
+  if (options.scenario && !simulatorScenarios.includes(options.scenario)) {
+    throw new DevPilotError('configuration', 'Unknown simulator scenario.');
+  }
+  const cliEntry = fileURLToPath(new URL('./main.js', import.meta.url));
+  const args = [cliEntry, command, '--project', options.project, '--json'];
+  if (options.scenario && command === 'start') args.push('--scenario', options.scenario);
+  const child = spawn(process.execPath, args, { detached: true, windowsHide: true, shell: false, stdio: 'ignore',
+    env: { ...safeChildEnv(), ...(process.env.XDG_STATE_HOME && { XDG_STATE_HOME: process.env.XDG_STATE_HOME }) } });
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', () => reject(new DevPilotError('transport', 'Could not launch the local supervisor.')));
+  });
+  child.unref();
+  if (options.json) output(command, { ok: true, supervisorLaunched: true, pid: child.pid, project: options.project });
+  else console.log('Superviseur lancé, PID ' + child.pid + '. Consulter status pour connaître l’état du run.');
+}
+
+async function start(options: StartOptions, resuming = false): Promise<void> {
   const store = await FileState.open();
   const initial = await resolveApproved(store, options.project);
   if (options.dryRun) {
@@ -191,26 +221,42 @@ async function start(options: StartOptions): Promise<void> {
     else printPreview(view);
     return;
   }
+  if (options.detach) {
+    await launchSupervisor(options, resuming ? 'resume' : 'start');
+    return;
+  }
   const runner = await realpath(fileURLToPath(new URL('../../../../', import.meta.url)));
   if (within(runner, initial.project.root) || within(initial.project.root, runner)) {
     throw new DevPilotError('permission', 'Use a disposable project outside the active DevPilot checkout.');
   }
-  const release = await store.acquire();
+  const release = await store.acquire(options.project);
   let canRelease = true;
   let recorded: RunSnapshot;
+  let monitor: NodeJS.Timeout | undefined;
+  let ticking = false;
   const abort = new AbortController();
   const interrupt = () => abort.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
     const { approved, project } = await resolveApproved(store, options.project);
-    const git = await inspectGit(project.root, findExecutable, 'clean', abort.signal);
-    if (git.clean !== true || git.branch !== approved.branch || git.remoteHash !== approved.remoteHash) {
-      throw new DevPilotError('permission', 'The initial Git worktree is dirty or no longer matches its approved scope.');
-    }
     const previous = await store.readRun(options.project);
-    if (previous?.status === 'running') {
-      throw new DevPilotError('busy', 'The last run has no confirmed stopping point.');
+    if (resuming) {
+      if (!previous?.runtime || (!runningStates.has(previous.status) && !previous.runtime.pending) || previous.status === 'stopped') {
+        throw new DevPilotError('configuration', 'There is no resumable run. A manually stopped run requires a new start.');
+      }
+      if (previous.runtime.scopeHash !== approvalDigest(approved)) {
+        throw new DevPilotError('permission', 'The approved scope changed since the checkpoint.');
+      }
+      await store.clearPause(previous.id);
+    } else {
+      if (previous && (runningStates.has(previous.status) || previous.runtime?.pending)) {
+        throw new DevPilotError('busy', 'Use resume to reconcile the existing run before starting another.');
+      }
+      const git = await inspectGit(project.root, findExecutable, 'clean', abort.signal);
+      if (git.clean !== true || git.branch !== approved.branch || git.remoteHash !== approved.remoteHash) {
+        throw new DevPilotError('permission', 'The initial Git worktree is dirty or no longer matches its approved scope.');
+      }
     }
     const verify = async (signal: AbortSignal) => {
       if (signal.aborted) throw new DevPilotError('permission', 'The run is stopping.');
@@ -218,13 +264,37 @@ async function start(options: StartOptions): Promise<void> {
       assertApproved(approved, current.project, current.approved);
     };
     const simulate = fileURLToPath(new URL('../../codex-adapter/src/simulator.js', import.meta.url));
-    const run = makeRun(project, approved.imported);
-    if (!options.json) console.log('Démarrage du run simulé ' + run.id);
+    const run = resuming && previous ? previous : makeRun(project, approved.imported);
+    const scenario = run.runtime?.scenario ?? options.scenario ?? 'success';
+    if (!simulatorScenarios.includes(scenario)) throw new DevPilotError('configuration', 'Unknown simulator scenario.');
+    run.runtime ??= makeRuntime(approvalDigest(approved), scenario);
+    if (!options.json) console.log((resuming ? 'Reprise' : 'Démarrage') + ' du run simulé ' + run.id);
+    const preexistingStop = await store.control(run.id) === 'stop';
+    monitor = setInterval(() => {
+      if (ticking) return;
+      ticking = true;
+      void store.heartbeat().then(async () => {
+        if (!preexistingStop && await store.control(run.id) === 'stop') abort.abort();
+      }).catch(() => abort.abort()).finally(() => { ticking = false; });
+    }, 500);
+    monitor.unref();
     canRelease = false;
     const result = await runSequence({
       project, run, verify, signal: abort.signal, save: (next) => store.saveRun(next),
+      control: () => store.control(run.id), reconcile: resuming, autoRecover: scenario !== 'disconnect-once',
+      ...(scenario !== 'success' && { pollMs: 500 }),
+      revision: async (signal) => {
+        const git = await inspectGit(project.root, findExecutable, 'scope', signal);
+        return (git.revision ?? '-') + ':' + await workspaceRevision(project.root, signal);
+      },
+      notify: (status, snapshot) => {
+        if (!options.json && status === 'waitingQuota') {
+          console.error('Attente ' + (snapshot.runtime?.waitingFor ?? 'quota') + ' | prochain contrôle ' +
+            (snapshot.runtime?.nextCheckAt ? new Date(snapshot.runtime.nextCheckAt).toLocaleString() : 'inconnu'));
+        }
+      },
       connect: () => {
-        const adapter = new AppServerAdapter({ command: process.execPath, args: [simulate, 'success', run.id],
+        const adapter = new AppServerAdapter({ command: process.execPath, args: [simulate, scenario, run.id, store.simulatorFile(run.id)],
           cwd: project.root, env: safeChildEnv() });
         return { adapter, hasExited: () => adapter.hasExited };
       },
@@ -246,11 +316,12 @@ async function start(options: StartOptions): Promise<void> {
     canRelease = result.releaseLock;
     recorded = result.run;
   } finally {
+    clearInterval(monitor);
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
     if (canRelease) await release();
   }
-  if (options.json) output('start', { ok: recorded.status === 'completed', run: recorded });
+  if (options.json) output(resuming ? 'resume' : 'start', { ok: recorded.status === 'completed', run: recorded });
   else printRun(recorded);
   if (recorded.status !== 'completed') process.exitCode = recorded.status === 'stopped' ? 130 : 1;
 }
@@ -259,13 +330,26 @@ function printRun(run: RunSnapshot): void {
   console.log(run.project + ' | ' + run.id + ' | ' + run.mode + ' | ' + run.status);
   for (const phase of run.phases) console.log(phase.id + ' ' + phase.status + ' (' + phase.validation + ')');
   if (run.problem) console.error(run.problem.message);
+  if (run.runtime?.quota) console.log('Quota ' + JSON.stringify(run.runtime.quota));
+  if (run.runtime?.nextCheckAt) console.log('Prochain contrôle ' + new Date(run.runtime.nextCheckAt).toLocaleString());
+}
+
+async function requestControl(options: TargetOptions, action: RunControl): Promise<void> {
+  const store = await FileState.open();
+  await store.readRegistration(options.project);
+  const run = await store.readRun(options.project);
+  if (!run) throw new DevPilotError('configuration', 'No run has been recorded for this project.');
+  const result = await store.requestControl(run, action);
+  if (options.json) output(action, { ok: true, runId: run.id, result });
+  else console.log(action + ' | ' + run.id + ' | ' + result);
 }
 
 async function status(options: TargetOptions): Promise<void> {
   const store = await FileState.open();
   await store.readRegistration(options.project);
   const run = await store.readRun(options.project);
-  if (options.json) output('status', { ok: true, project: options.project, status: run?.status ?? 'idle', run });
+  if (options.json) output('status', { ok: true, project: options.project, status: run?.status ?? 'idle',
+    control: run ? await store.control(run.id) : null, run });
   else if (run) printRun(run);
   else console.log(options.project + ' | aucun run');
 }
@@ -320,7 +404,16 @@ export function registerWorkflow(cli: Command): void {
     .option('--dry-run', 'afficher la prochaine phase et son prompt').action(workflowAction('plan', showPlan));
   target(cli.command('start').description('exécuter un run simulé et ses contrôles approuvés'))
     .option('--dry-run', 'afficher les actions sans exécuter').option('--interactive', 'autoriser les confirmations humaines')
-    .action(workflowAction('start', start));
+    .option('--detach', 'lancer un superviseur indépendant du terminal')
+    .option('--scenario <name>', 'scénario du simulateur').action(workflowAction('start', (options: StartOptions) => start(options)));
+  target(cli.command('pause').description('demander une pause au prochain checkpoint'))
+    .action(workflowAction('pause', (options: TargetOptions) => requestControl(options, 'pause')));
+  target(cli.command('resume').description('réconcilier et reprendre le dernier run'))
+    .option('--interactive', 'autoriser les confirmations humaines')
+    .option('--detach', 'lancer un superviseur indépendant du terminal')
+    .action(workflowAction('resume', (options: StartOptions) => start(options, true)));
+  target(cli.command('stop').description('demander l’arrêt du dernier run'))
+    .action(workflowAction('stop', (options: TargetOptions) => requestControl(options, 'stop')));
   target(cli.command('status').description('afficher le dernier état du projet')).action(workflowAction('status', status));
   target(cli.command('report').description('afficher le rapport du dernier run')).action(workflowAction('report', report));
 }
