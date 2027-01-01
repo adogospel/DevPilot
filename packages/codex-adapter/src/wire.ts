@@ -87,6 +87,12 @@ export const thread = z.object({
 });
 
 export const finalStatus = z.enum(['completed', 'interrupted', 'failed']);
+export const threadMetadata = z.object({ thread: z.object({ id, sessionId: id.optional(),
+  cwd: z.string(), status: threadStatus }) });
+export const turnPage = z.object({ data: z.array(z.object({
+  id, status: z.union([z.literal('inProgress'), finalStatus]),
+  error: z.object({ codexErrorInfo: z.unknown() }).nullable(),
+})).max(50) });
 export const startTurn = z.object({
   turn: z.object({ id, status: z.union([z.literal('inProgress'), finalStatus]) }),
 });

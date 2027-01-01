@@ -117,8 +117,8 @@ describe('sequential workflow with simulated Codex and independent subprocesses'
   it('skips independent checks when the model did not complete', async () => {
     const { temp, store } = await workspace();
     const project = await fixture(temp, plan('model-failed', [phase('one', [], '1', '')]));
-    const { run } = await execute(project, store, 'failed');
-    expect(run).toMatchObject({ status: 'blocked', phases: [{ status: 'blocked', turn: { status: 'failed' }, checks: [] }] });
+    const { run } = await execute(project, store, 'fatal');
+    expect(run).toMatchObject({ status: 'failed', phases: [{ status: 'failed', turn: { status: 'failed' }, checks: [] }] });
     await expect(readFile(join(project.root, 'trace.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

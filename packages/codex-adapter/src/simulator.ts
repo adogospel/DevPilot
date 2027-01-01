@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 // Standalone process used by both the CLI demo and integration tests.
 const scenario = process.argv[2] ?? 'success';
@@ -6,10 +7,27 @@ const input = createInterface({ input: process.stdin });
 const instance = process.argv[3] && /^[a-z0-9-]{1,64}$/u.test(process.argv[3]) ? process.argv[3] : '1';
 const threadId = 'sim-thread-' + instance;
 const sessionId = 'sim-session-' + instance;
-let turnNumber = 0;
+type Status = 'completed' | 'interrupted' | 'failed' | 'inProgress';
+type Turn = { id: string; status: Status; error: { codexErrorInfo: string } | null };
+type Journal = { created: boolean; turns: Turn[]; resets: number[]; probes: number };
+const journalPath = process.argv[4];
+let journal: Journal = { created: false, turns: [], resets: [], probes: 0 };
+if (journalPath) {
+  try { journal = JSON.parse(readFileSync(journalPath, 'utf8')) as Journal; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+function persist(): void {
+  if (!journalPath) return;
+  const temp = journalPath + '.' + process.pid + '.tmp';
+  writeFileSync(temp, JSON.stringify(journal), { mode: 0o600 });
+  renameSync(temp, journalPath);
+}
+let turnNumber = journal.turns.length;
 let approvalRequest = 0;
 let state: 'cold' | 'initializing' | 'ready' = 'cold';
 let turns = 'idle';
+let completionTimer: NodeJS.Timeout | undefined;
 const stdout = process.stdout;
 const send = (value: object) => stdout.write(JSON.stringify(value) + '\n');
 
@@ -19,13 +37,15 @@ const quota = {
   secondary: { usedPercent: 40, windowDurationMins: 10_080, resetsAt: null },
 };
 
-function finish(status: 'completed' | 'interrupted' | 'failed', thread = threadId, turn = turns): object {
+function finish(status: Exclude<Status, 'inProgress'>, thread = threadId, turn = turns, reason = 'usageLimitExceeded'): object {
+  const result: Turn = { id: turn, status, error: status === 'failed' ? { codexErrorInfo: reason } : null };
+  if (thread === threadId && turn === turns && journal.turns.at(-1)?.id === turn) {
+    journal.turns[journal.turns.length - 1] = result;
+    persist();
+  }
   return {
     method: 'turn/completed',
-    params: {
-      threadId: thread,
-      turn: { id: turn, status, error: status === 'failed' ? { codexErrorInfo: 'usageLimitExceeded' } : null },
-    },
+    params: { threadId: thread, turn: result },
   };
 }
 
@@ -78,7 +98,18 @@ input.on('line', (line) => {
       break;
     }
     case 'account/rateLimits/read':
-      if (scenario === 'unsupported') send({ id, error: { code: -32601, message: 'Unknown method.' } });
+      if (scenario === 'offline-once' && journal.probes++ === 0) {
+        persist();
+        send({ id, error: { code: -32000, message: 'Temporarily unavailable.' } });
+      } else if (scenario === 'quota' && journal.resets.length === 2) {
+        const [short, weekly] = journal.resets;
+        const now = Date.now();
+        const window = (ti: number, windowDurationMins: number) => ({
+          usedPercent: now < ti ? 100 : 5, windowDurationMins, resetsAt: Math.ceil(ti / 1_000),
+        });
+        const rateLimits = { limitId: 'codex', primary: window(short ?? 0, 300), secondary: window(weekly ?? 0, 10_080) };
+        send({ id, result: { ordinaryUsageAllowed: now >= (weekly ?? 0), rateLimits } });
+      } else if (scenario === 'unsupported') send({ id, error: { code: -32601, message: 'Unknown method.' } });
       else send({ id, result: {
         ordinaryUsageAllowed: scenario === 'unknown-quota' ? null : true,
         rateLimits: quota,
@@ -95,12 +126,27 @@ input.on('line', (line) => {
         send({ id, error: { code: -32602, message: 'Unscoped thread.' } });
         break;
       }
+      if (method === 'thread/start') { journal.created = true; persist(); }
+      if (method === 'thread/resume' && journalPath && !journal.created) {
+        send({ id, error: { code: -32602, message: 'Unknown simulated thread.' } });
+        break;
+      }
       send({ id, result: {
         thread: { id: threadId, sessionId, status: { type: scenario === 'active-thread' ? 'active' : 'idle' } },
         cwd: scenario === 'bad-scope' ? process.cwd() + '/unexpected' : params.cwd,
         sandbox: { type: 'readOnly', networkAccess: false },
         approvalPolicy: 'never', modelProvider: 'openai',
       } });
+      break;
+    case 'thread/read':
+      if (journal.created && params?.threadId === threadId) {
+        send({ id, result: { thread: { id: threadId, sessionId, cwd: process.cwd(), status: { type: 'idle' } } } });
+      } else send({ id, error: { code: -32602, message: 'Unknown simulated thread.' } });
+      break;
+    case 'thread/turns/list':
+      if (journal.created && params?.threadId === threadId && params.itemsView === 'notLoaded') {
+        send({ id, result: { data: journal.turns.slice(-50).reverse(), nextCursor: null, backwardsCursor: null } });
+      } else send({ id, error: { code: -32602, message: 'Unknown simulated thread.' } });
       break;
     case 'turn/start': {
       const sandbox = params?.sandboxPolicy as { type?: string; networkAccess?: boolean } | undefined;
@@ -115,11 +161,36 @@ input.on('line', (line) => {
         break;
       }
       turns = 'sim-turn-' + (++turnNumber);
+      journal.turns.push({ id: turns, status: 'inProgress', error: null });
+      persist();
       const reply = { id, result: { turn: { id: turns, status: 'inProgress' } } };
       if (scenario === 'early') send(finish('completed'));
       if (scenario === 'no-start-response') break;
       send(reply);
       if (scenario === 'early' || scenario === 'interrupt') break;
+      if (scenario === 'slow') {
+        completionTimer = setTimeout(() => send(finish('completed')), 2_000);
+        break;
+      }
+      if (scenario === 'quota' && turnNumber === 1) {
+        const now = Date.now();
+        journal.resets = [now + 1_000, now + 3_000];
+        send(finish('failed'));
+        break;
+      }
+      if (scenario === 'auth-once' && turnNumber === 1) {
+        send(finish('failed', threadId, turns, 'unauthorized'));
+        break;
+      }
+      if (scenario === 'fatal') {
+        send(finish('failed', threadId, turns, 'badRequest'));
+        break;
+      }
+      if (scenario === 'disconnect-once' && turnNumber === 1) {
+        finish('completed');
+        setTimeout(crash, 150);
+        break;
+      }
       if (scenario === 'completed-then-crash') {
         send(finish('completed'));
         crash();
@@ -162,6 +233,7 @@ input.on('line', (line) => {
     }
     case 'turn/interrupt':
       if (params?.threadId === threadId && params.turnId === turns) {
+        clearTimeout(completionTimer);
         send({ id, result: {} });
         send(finish('interrupted'));
       } else {

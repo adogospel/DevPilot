@@ -117,6 +117,28 @@ export class AppServerAdapter implements CodexAdapter {
     return this.loadThread(threadId, false);
   }
 
+  async readTurn(thread: ThreadRef, turnId: string): Promise<TurnResult | 'inProgress' | null> {
+    if (!wire.id.safeParse(thread.id).success || !wire.id.safeParse(turnId).success) {
+      throw new DevPilotError('configuration', 'Valid explicit thread and turn IDs are required.');
+    }
+    await this.initialize();
+    const { thread: stored } = wire.parse(wire.threadMetadata,
+      await this.rpc.request('thread/read', { threadId: thread.id, includeTurns: false }), 'thread/read');
+    if (stored.id !== thread.id || (stored.sessionId ?? stored.id) !== thread.sessionId ||
+        !await samePath(stored.cwd, this.processSpec.cwd)) {
+      throw new DevPilotError('permission', 'The stored Codex session does not match the approved workspace.');
+    }
+    const page = wire.parse(wire.turnPage, await this.rpc.request('thread/turns/list', {
+      threadId: thread.id, limit: 50, sortDirection: 'desc', itemsView: 'notLoaded',
+    }), 'thread/turns/list');
+    const turn = page.data.find(({ id }) => id === turnId);
+    if (!turn) return null;
+    if (turn.status === 'inProgress') return 'inProgress';
+    if (turn.status === 'completed' && turn.error) throw new DevPilotError('protocol', 'The stored turn has contradictory status.');
+    return { threadId: thread.id, turnId, status: turn.status, approvalRefused: false,
+      failure: turn.status === 'failed' ? wire.turnFailure(turn.error?.codexErrorInfo) : null };
+  }
+
   runTurn(thread: ThreadRef, prompt: string, options?: TurnOptions): Promise<TurnResult> {
     if (this.closing || this.loading || this.active) {
       return Promise.reject(new DevPilotError('busy', 'App Server is already handling a thread or turn.'));

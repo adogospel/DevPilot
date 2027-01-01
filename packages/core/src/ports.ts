@@ -9,6 +9,7 @@ export interface CodexAdapter {
   getRateLimits(): Promise<RateLimits>;
   createThread(options?: { ephemeral?: boolean }): Promise<ThreadRef>;
   resumeThread(threadId: string): Promise<ThreadRef>;
+  readTurn(thread: ThreadRef, turnId: string): Promise<TurnResult | 'inProgress' | null>;
   runTurn(thread: ThreadRef, prompt: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<TurnResult>;
   interruptTurn(turn: TurnRef): Promise<void>;
   subscribeEvents(observer: (event: CodexEvent) => void): () => void;
