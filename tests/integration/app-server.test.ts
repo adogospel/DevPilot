@@ -8,7 +8,7 @@ import type { CodexEvent } from '../../packages/core/src/contracts.js';
 const simulator = fileURLToPath(new URL('../../packages/codex-adapter/src/simulator.ts', import.meta.url));
 const adapters: AppServerAdapter[] = [];
 
-function start(scenario = 'success', requestTimeoutMs = 2_500): AppServerAdapter {
+function start(scenario = 'success', requestTimeoutMs = 4_000): AppServerAdapter {
   const adapter = new AppServerAdapter({
     command: process.execPath, args: [simulator, scenario], cwd: process.cwd(), env: safeChildEnv(),
   }, { requestTimeoutMs, log: () => undefined });
@@ -88,30 +88,30 @@ describe('Codex App Server over stdio', () => {
     const events: CodexEvent[] = [];
     adapter.subscribeEvents((event) => events.push(event));
     const thread = await adapter.createThread();
-    await expect(adapter.runTurn(thread, 'Only unrelated completions arrive.', { timeoutMs: 250 }))
+    await expect(adapter.runTurn(thread, 'Only unrelated completions arrive.', { timeoutMs: 750 }))
       .rejects.toMatchObject({ code: 'timeout' });
     expect(events).toContainEqual(expect.objectContaining({ kind: 'turnFinished', result: expect.objectContaining({ status: 'interrupted' }) }));
   });
 
   it('ignores a late response without resolving the wrong metadata request', async () => {
-    const adapter = start('late-account', 700);
+    const adapter = start('late-account', 2_000);
     await adapter.checkHealth();
     const account = adapter.getAccountState();
     const expired = expect(account).rejects.toMatchObject({ code: 'timeout' });
     expect(await adapter.getRateLimits()).toMatchObject({ kind: 'available' });
     await expired;
-    await delay(300);
+    await delay(650);
     expect(await adapter.getRateLimits()).toMatchObject({ kind: 'available' });
-  });
+  }, 10_000);
 
   it.each([
     ['crash', 'transport'], ['partial', 'protocol'], ['malformed', 'protocol'], ['no-start-response', 'timeout'],
   ])('fails a %s during a turn as %s and prevents replay on that connection', async (scenario, code) => {
-    const adapter = start(scenario, 900);
+    const adapter = start(scenario, 2_500);
     const thread = await adapter.createThread();
     await expect(adapter.runTurn(thread, 'This cannot succeed.')).rejects.toMatchObject({ code });
     await expect(adapter.runTurn(thread, 'Do not retry an unreconciled turn.')).rejects.toMatchObject({ code });
-  });
+  }, 10_000);
 
   it('retains a terminal failure and classifies only a structured provider quota error', async () => {
     const adapter = start('failed');

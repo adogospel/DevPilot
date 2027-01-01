@@ -73,7 +73,7 @@ input.on('line', (line) => {
       const account = scenario === 'anonymous' ? null
         : { type: scenario === 'api-key' ? 'apiKey' : 'chatgpt', planType: 'plus', email: 'private@example.test' };
       const response = { id, result: { account, requiresOpenaiAuth: true } };
-      if (scenario === 'late-account') setTimeout(() => send(response), 900);
+      if (scenario === 'late-account') setTimeout(() => send(response), 2_500);
       else send(response);
       break;
     }
