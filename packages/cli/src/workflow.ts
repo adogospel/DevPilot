@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
@@ -11,12 +10,12 @@ import type { RunSnapshot } from '../../core/src/orchestration/sequence.js';
 import { makeRuntime } from '../../core/src/orchestration/runner.js';
 import { buildPrompt, importedPrefix, loadPlan, within } from '../../core/src/planning/plan.js';
 import type { LoadedPlan } from '../../core/src/planning/plan.js';
-import { FileState } from '../../core/src/state/file-state.js';
+import { approvalDigest, FileState } from '../../core/src/state/file-state.js';
 import type { Registration } from '../../core/src/state/file-state.js';
 import type { RunControl } from '../../core/src/state/file-state.js';
 import { resolveChecks, runCheck } from '../../core/src/validation/checks.js';
 import { inspectGit } from '../../core/src/validation/git-evidence.js';
-import { workspaceRevision } from '../../core/src/validation/workspace-revision.js';
+import { validationRevision, workspaceRevision } from '../../core/src/validation/workspace-revision.js';
 import { DevPilotError, safeError } from '../../shared/src/errors.js';
 import { safeChildEnv } from '../../shared/src/process-env.js';
 import { redactText } from '../../shared/src/redact.js';
@@ -78,19 +77,16 @@ async function confirm(text: string, signal?: AbortSignal): Promise<boolean> {
 }
 
 async function prepare(project: LoadedPlan, imported: string[]) {
-  const [bindings, git] = await Promise.all([resolveChecks(project, findExecutable), inspectGit(project.root, findExecutable)]);
+  const [bindings, git, validationSeal] = await Promise.all([
+    resolveChecks(project, findExecutable), inspectGit(project.root, findExecutable),
+    validationRevision(project, new AbortController().signal),
+  ]);
   const registration: Registration = {
     version: 1, project: project.plan.project, root: project.root, manifest: project.manifest,
     digest: project.digest, approvedAt: new Date().toISOString(), branch: git.branch, remoteHash: git.remoteHash,
-    bindings, imported: importedPrefix(project.order, imported),
+    bindings, validationSeal, imported: importedPrefix(project.order, imported),
   };
   return { registration, git };
-}
-
-function approvalDigest(registration: Registration): string {
-  const { version, project, root, digest, branch, remoteHash, bindings, imported } = registration;
-  return createHash('sha256').update(JSON.stringify([version, project, root, digest, branch, remoteHash, bindings, imported]))
-    .digest('hex');
 }
 
 function preview(project: LoadedPlan, registration: Registration, remote: string | null, includePrompt: boolean) {
@@ -98,6 +94,7 @@ function preview(project: LoadedPlan, registration: Registration, remote: string
   return {
     project: project.plan.project, directory: project.root, branch: registration.branch, remote,
     digest: approvalDigest(registration), planHash: project.digest,
+    validationSeal: registration.validationSeal ?? null,
     mode: 'simulated', publication: 'disabled', checkNetwork: 'user-process-policy',
     limits: { turnMinutes: project.plan.policy.maxTurnDurationMinutes, runHours: project.plan.policy.maxRunDurationHours },
     imported: registration.imported,
@@ -167,8 +164,8 @@ async function init(options: InitOptions): Promise<void> {
 
 function assertApproved(approved: Registration, project: LoadedPlan, current: Registration): void {
   if (approved.project !== project.plan.project || approved.root !== project.root ||
-      approvalDigest(approved) !== approvalDigest(current)) {
-    throw new DevPilotError('permission', 'The plan, specification, branch, remote or validation commands changed. Review it with init.');
+      approvalDigest(approved) !== approvalDigest(current, approved.validationSeal !== undefined)) {
+    throw new DevPilotError('permission', 'The approved plan, Git scope or validation material changed. Review it with init.');
   }
 }
 
@@ -282,10 +279,11 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
     const result = await runSequence({
       project, run, verify, signal: abort.signal, save: (next) => store.saveRun(next),
       control: () => store.control(run.id), reconcile: resuming, autoRecover: scenario !== 'disconnect-once',
+      repairEnabled: approved.validationSeal !== undefined,
       ...(scenario !== 'success' && { pollMs: 500 }),
       revision: async (signal) => {
         const git = await inspectGit(project.root, findExecutable, 'scope', signal);
-        return (git.revision ?? '-') + ':' + await workspaceRevision(project.root, signal);
+        return (git.revision ?? '-') + ':' + await workspaceRevision(project.root, signal, undefined, !approved.validationSeal);
       },
       notify: (status, snapshot) => {
         if (!options.json && status === 'waitingQuota') {
@@ -380,11 +378,20 @@ async function report(options: TargetOptions): Promise<void> {
     lines.push('', '## ' + phase.id + ' — ' + markdown(phase.title), '',
       '- État **' + phase.status + '**, validation **' + phase.validation + '**');
     if (phase.turn) lines.push('- Tour ' + phase.turn.turnId + ' — ' + phase.turn.status);
-    for (const check of phase.checks) {
-      lines.push('- Contrôle ' + check.checkId + ' — ' + check.outcome + ' (' + (check.exitCode ?? 'sans code') +
-        ', ' + check.durationMs + ' ms, ' + check.outputBytes + ' octets de sortie)');
-      lines.push('  - Commande ' + markdown(check.command + ' ' + JSON.stringify(check.args)));
-      if (check.revision) lines.push('  - Empreinte Git ' + check.revision);
+    if (phase.repair) lines.push('- Réparations comptabilisées ' + phase.repair.attempts);
+    const rounds = [...(phase.repair?.rounds ?? []), { attempt: phase.repair?.attempts ?? 0, checks: phase.checks }];
+    for (const round of rounds) {
+      if (phase.repair && round.checks.length) lines.push('', '### Contrôles après ' + round.attempt + ' réparation(s)', '');
+      for (const check of round.checks) {
+        lines.push('- Contrôle ' + check.checkId + ' — ' + check.outcome + ' (' + (check.exitCode ?? 'sans code') +
+          ', ' + check.durationMs + ' ms, ' + check.outputBytes + ' octets de sortie)');
+        lines.push('  - Commande ' + markdown(check.command + ' ' + JSON.stringify(check.args)));
+        if (check.revision) lines.push('  - Empreinte de la révision ' + check.revision);
+        if (check.diagnostic) {
+          lines.push('  - Diagnostic ' + check.diagnostic.category);
+          if (check.diagnostic.excerpt) lines.push('  - Extrait ' + markdown(check.diagnostic.excerpt));
+        }
+      }
     }
   }
   if (run.problem) lines.push('', 'Blocage ou erreur — ' + markdown(run.problem.message));
