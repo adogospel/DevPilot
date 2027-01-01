@@ -1,0 +1,8 @@
+{
+  "name": "devpilot-phase-2-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "node verify.mjs"
+  }
+}

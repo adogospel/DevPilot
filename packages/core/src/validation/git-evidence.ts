@@ -8,12 +8,12 @@ export interface GitEvidence {
   branch: string | null;
   remote: string | null;
   remoteHash: string | null;
-  clean: boolean;
+  clean: boolean | null;
   revision: string | null;
 }
 
 export async function inspectGit(root: string, find: (name: string) => Promise<string | undefined>,
-  evidence = false, signal?: AbortSignal): Promise<GitEvidence> {
+  mode: 'scope' | 'clean' | 'evidence' = 'scope', signal?: AbortSignal): Promise<GitEvidence> {
   try {
     await lstat(join(root, '.git'));
   } catch (error) {
@@ -24,9 +24,10 @@ export async function inspectGit(root: string, find: (name: string) => Promise<s
   }
   const file = await find('git');
   if (!file) throw new DevPilotError('configuration', 'Git is required to inspect this project.');
+  const gitOptions = ['-c', 'core.fsmonitor=false'];
   const capture = async (args: string[], expected = [0]) => {
     const output: Buffer[] = [];
-    const result = await runProcess({ file, args }, {
+    const result = await runProcess({ file, args: [...gitOptions, ...args] }, {
       cwd: root, timeoutMs: 5_000, maxOutputBytes: 64 * 1024,
       ...(signal && { signal }), onStdout: (data) => output.push(data),
     });
@@ -40,7 +41,8 @@ export async function inspectGit(root: string, find: (name: string) => Promise<s
     capture(['symbolic-ref', '--short', 'HEAD']),
     capture(['remote', 'get-url', '--push', '--all', 'origin'], [0, 2]),
     capture(['rev-parse', '--verify', '--quiet', 'HEAD'], [0, 1]),
-    capture(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    mode === 'scope' ? Promise.resolve(null) :
+      capture(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty']),
   ]);
   if (relative(root, await realpath(top.trim())) !== '' ||
       !name.trim() || (head.trim() && !/^[0-9a-f]{40,64}$/u.test(head.trim()))) {
@@ -50,10 +52,11 @@ export async function inspectGit(root: string, find: (name: string) => Promise<s
   const slug = /^(?:https:\/\/github\.com\/|git@github\.com:)([a-z0-9_.-]+\/[a-z0-9_.-]+)$/iu.exec(remote)?.[1];
   const headId = head.trim();
   let revision = headId || null;
-  if (evidence && headId) {
-    const hash = createHash('sha256').update(status);
+  if (mode === 'evidence' && headId) {
+    const hash = createHash('sha256').update(status ?? '');
     const diff = await runProcess({
-      file, args: ['diff', '--binary', '--no-ext-diff', '--no-textconv', 'HEAD', '--'],
+      file, args: [...gitOptions, 'diff', '--binary', '--no-ext-diff', '--no-textconv',
+        '--ignore-submodules=dirty', 'HEAD', '--'],
     }, { cwd: root, timeoutMs: 5_000, maxOutputBytes: 32 * 1024 * 1024,
       ...(signal && { signal }), onStdout: (data) => { hash.update(data); } });
     if (diff.reason || diff.code !== 0) throw new DevPilotError('permission', 'Cannot fingerprint the validation worktree.');
@@ -63,7 +66,7 @@ export async function inspectGit(root: string, find: (name: string) => Promise<s
     branch: name.trim(),
     remote: slug ? 'github.com/' + slug : remote ? 'configured origin' : null,
     remoteHash: remote ? createHash('sha256').update(remote).digest('hex') : null,
-    clean: !status,
+    clean: status === null ? null : !status,
     revision,
   };
 }

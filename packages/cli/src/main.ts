@@ -9,6 +9,7 @@ import type { AccountState, CodexHealth, RateLimits, ThreadRef, TurnRef, TurnRes
 import { DevPilotError, safeError } from '../../shared/src/errors.js';
 import type { ErrorCode } from '../../shared/src/errors.js';
 import { safeChildEnv } from '../../shared/src/process-env.js';
+import { registerWorkflow } from './workflow.js';
 import {
   assertDedicatedHome, codexVersionPattern, findCodex, findExecutable, getCodexHome,
   makeScratch, nodeSupported, probeVersion, realServer, supportedCodex,
@@ -256,6 +257,7 @@ common(cli.command('demo').description('tester un tour dans un projet temporaire
   .option('--live', 'utiliser le serveur officiel')
   .option('--allow-quota', 'autoriser un tour consommant le quota ChatGPT')
   .option('--interrupt', 'interrompre le tour et vérifier la reprise').action(demo);
+registerWorkflow(cli);
 
 try {
   await cli.parseAsync(process.argv);

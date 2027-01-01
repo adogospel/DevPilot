@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "project": "phase-2-demo",
+  "specification": "SPECIFICATION.md",
+  "phases": [
+    {
+      "id": "contract",
+      "title": "Contrat du convertisseur",
+      "prompt": "Vérifie l’interface publique décrite dans la spécification.",
+      "dependsOn": [],
+      "acceptance": ["La fonction de conversion est exposée."],
+      "checks": [{ "id": "interface", "command": "npm", "args": ["run", "verify", "--", "contract"], "timeoutSec": 30 }]
+    },
+    {
+      "id": "conversion",
+      "title": "Conversions de référence",
+      "prompt": "Vérifie les conversions de température de référence.",
+      "dependsOn": ["contract"],
+      "acceptance": ["Les résultats sont exacts aux points de référence."],
+      "checks": [{ "id": "values", "command": "node", "args": ["verify.mjs", "conversion"], "timeoutSec": 30 }]
+    },
+    {
+      "id": "invalid-input",
+      "title": "Rejet des entrées invalides",
+      "prompt": "Vérifie le traitement des valeurs non numériques ou non finies.",
+      "dependsOn": ["conversion"],
+      "acceptance": ["Les entrées invalides déclenchent une erreur TypeError."],
+      "checks": [{ "id": "errors", "command": "node", "args": ["verify.mjs", "invalid-input"], "timeoutSec": 30 }]
+    }
+  ],
+  "policy": {
+    "maxRepairAttempts": 3,
+    "maxTurnsPerPhase": 8,
+    "maxTurnDurationMinutes": 1,
+    "maxRunDurationHours": 1,
+    "reserveQuotaPercent": 10,
+    "autoCommit": false,
+    "autoPush": false,
+    "autoCreateRepo": false,
+    "newRepoVisibility": "private"
+  }
+}
