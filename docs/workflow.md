@@ -1,4 +1,4 @@
-# Moteur séquentiel de la phase 2
+# Moteur séquentiel
 
 ## Import et autorisation
 
@@ -18,6 +18,6 @@ Les scripts de validation sont du code local approuvé qui tourne sous le compte
 
 ## État local et arrêt
 
-Les approbations et le dernier rapport d’un projet sont stockés hors du projet sous `%LOCALAPPDATA%/DevPilot` sur Windows. Le verrou local autorise un seul run actif. `status` affiche le dernier état enregistré, y compris pendant un run. `report` produit du Markdown par défaut. Toutes ces commandes proposent `--json` avec `schemaVersion: 1`.
+Les approbations et les runs sont stockés hors du projet sous `%LOCALAPPDATA%/DevPilot` sur Windows. La phase 3 utilise SQLite. Le verrou local autorise un seul run actif. `status` affiche le dernier état enregistré, y compris pendant un run. `report` produit du Markdown par défaut. Toutes ces commandes proposent `--json` avec `schemaVersion: 1`.
 
-Un nouveau `start` explicite crée un nouveau run à partir du préfixe importé. Après une interruption normale, `status` montre `stopped`. Si le moteur disparaît sans constater l’arrêt de ses processus, il conserve le verrou et les traces. Ne retirer un verrou devenu orphelin qu’après avoir vérifié l’arrêt du processus identifié et de ses enfants. Archiver l’état resté `running` pour permettre un nouvel essai manuel. La reprise automatique et la réconciliation après crash appartiennent à la phase 3.
+Un nouveau `start` explicite crée un nouveau run à partir du préfixe importé. `pause` laisse le tour ou le contrôle courant atteindre un checkpoint. `stop` demande l’interruption active et `stopped` confirme l’arrêt. `resume` réconcilie un run interrompu et refuse les runs arrêtés manuellement. Le [guide de reprise](recovery.md) détaille l’attente durable et la procédure après une coupure.

@@ -49,6 +49,8 @@ L’aperçu affiche le plan, les commandes, leur portée et l’empreinte à app
 
 Pour rejouer la démo, réutiliser le premier dossier jetable ou choisir un autre ID dans le manifeste d’une nouvelle copie.
 
+Le superviseur peut fonctionner hors du terminal avec `start --detach`. Utiliser `pause`, `resume` et `stop` avec `--project <id>` pour intervenir sur le run. Le [guide de reprise](docs/recovery.md) explique les checkpoints SQLite et l’attente de quota.
+
 ## Vérifications et suivi
 
 ```powershell

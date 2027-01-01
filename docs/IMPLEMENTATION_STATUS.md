@@ -70,4 +70,23 @@ Branche dédiée `devpilot/phase-1` sur le dépôt GitHub indiqué par l’auteu
 - `e708a96` — `feat(cli): expose approved sequential workflows`
 - Le commit `docs: record phase 2 validation` ajoute le bilan et le guide.
 
-Branche dédiée `devpilot/phase-2`. Le mode séquentiel reste simulé. Les snapshots locaux servent à l’affichage et au rapport. La phase 3 doit ajouter SQLite, la gestion des quotas et la réconciliation après incident sur demande explicite.
+Branche dédiée `devpilot/phase-2`. Les snapshots locaux de ce jalon servent à l’affichage et au rapport.
+
+## Phase 3 — Persistance, quota et récupération
+
+**Statut** — Implémentée et validée sur Windows avec le simulateur. Le démarrage séquentiel conserve les approbations, runs, checkpoints, tours, contrôles, événements et quotas en SQLite. Les commandes de contrôle utilisent le bail local et vérifient la portée approuvée à la reprise.
+
+| Critère | Résultat |
+| --- | --- |
+| Migrations et état durable | SQLite intégré à Node.js 24.14, deux migrations et transactions. Les anciens états JSON restent lisibles. |
+| Quota multi-fenêtres et état inconnu | L’horloge simulée et la démo CLI ont confirmé l’attente de la dernière fenêtre bloquante. Une limite inconnue a produit une attente sans création de thread. |
+| Reprise après déconnexion | Le serveur simulé a quitté réellement son processus. Le moteur a retrouvé le résultat du tour dans l’historique et repris avec la même session, sans rejouer ce tour. |
+| Supervision et authentification | La CLI a exécuté pause, arrêt, supervision détachée et reprise après réauthentification simulée. La reprise d’un run arrêté manuellement a été refusée. |
+| Validation | `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run build`, `npm.cmd test`. 43 tests réussis. La CLI compilée a validé les scénarios quota, déconnexion, réauthentification et supervision. |
+
+Les opérations dont l’issue reste incertaine bloquent le rejeu. Le mode séquentiel n’a consommé aucun quota réel. Voir le [guide de reprise](recovery.md).
+
+- `400e5b3` — `feat(storage): persist workflow state in migrated SQLite`
+- `ad0b84b` — `feat(workflow): reconcile checkpoints and wait for quota`
+- `489372a` — `feat(cli): supervise pause stop and resume`
+- Le commit `docs: record phase 3 validation` ajoute le bilan. Branche dédiée `devpilot/phase-3`.
