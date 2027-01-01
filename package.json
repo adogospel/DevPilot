@@ -1,0 +1,28 @@
+{
+  "name": "devpilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^24.14.0" },
+  "workspaces": ["packages/*"],
+  "bin": { "devpilot": "dist/packages/cli/src/main.js" },
+  "scripts": {
+    "lint": "eslint packages tests",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "devpilot": "node dist/packages/cli/src/main.js"
+  },
+  "dependencies": {
+    "commander": "15.1.0",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0",
+    "vitest": "5.1.2"
+  }
+}
