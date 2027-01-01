@@ -3,8 +3,9 @@ import { createInterface } from 'node:readline';
 // Standalone process used by both the CLI demo and integration tests.
 const scenario = process.argv[2] ?? 'success';
 const input = createInterface({ input: process.stdin });
-const threadId = 'sim-thread-1';
-const sessionId = 'sim-session-1';
+const instance = process.argv[3] && /^[a-z0-9-]{1,64}$/u.test(process.argv[3]) ? process.argv[3] : '1';
+const threadId = 'sim-thread-' + instance;
+const sessionId = 'sim-session-' + instance;
 let turnNumber = 0;
 let approvalRequest = 0;
 let state: 'cold' | 'initializing' | 'ready' = 'cold';
