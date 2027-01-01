@@ -1,35 +1,37 @@
 import { z } from 'zod';
 
-const identifier = z.string().trim().min(1);
+const text = z.string().trim().min(1);
+export const projectIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u);
+const executableName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/u);
 
 export const checkSchema = z.strictObject({
-  id: identifier,
-  command: identifier,
-  args: z.array(z.string()),
-  timeoutSec: z.int().positive(),
+  id: projectIdSchema,
+  command: executableName,
+  args: z.array(z.string().max(4_096).refine((value) => !value.includes('\0'))).max(64),
+  timeoutSec: z.int().positive().max(3_600),
 });
 
 export const phaseSchema = z.strictObject({
-  id: identifier,
-  title: identifier,
-  prompt: identifier,
-  dependsOn: z.array(identifier),
-  acceptance: z.array(identifier).min(1),
-  checks: z.array(checkSchema),
+  id: projectIdSchema,
+  title: text.max(240),
+  prompt: text.max(16_384),
+  dependsOn: z.array(projectIdSchema).max(100),
+  acceptance: z.array(text.max(1_024)).min(1).max(30),
+  checks: z.array(checkSchema).max(20),
   humanValidation: z.boolean().optional(),
 }).refine((phase) => phase.checks.length > 0 || phase.humanValidation === true,
   'A phase requires a check or explicit human validation');
 
 export const planSchema = z.strictObject({
   schemaVersion: z.literal(1),
-  project: identifier,
-  specification: identifier,
-  phases: z.array(phaseSchema).min(1),
+  project: projectIdSchema,
+  specification: text.max(512),
+  phases: z.array(phaseSchema).min(1).max(100),
   policy: z.strictObject({
     maxRepairAttempts: z.int().nonnegative(),
     maxTurnsPerPhase: z.int().positive(),
-    maxTurnDurationMinutes: z.int().positive(),
-    maxRunDurationHours: z.int().positive(),
+    maxTurnDurationMinutes: z.int().positive().max(60),
+    maxRunDurationHours: z.int().positive().max(168),
     reserveQuotaPercent: z.number().min(0).max(100),
     autoCommit: z.boolean(),
     autoPush: z.boolean(),
