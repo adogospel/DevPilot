@@ -51,6 +51,8 @@ Pour rejouer la démo, réutiliser le premier dossier jetable ou choisir un autr
 
 Le superviseur peut fonctionner hors du terminal avec `start --detach`. Utiliser `pause`, `resume` et `stop` avec `--project <id>` pour intervenir sur le run. Le [guide de reprise](docs/recovery.md) explique les checkpoints SQLite et l’attente de quota.
 
+Le moteur peut tenter une réparation après un échec de validation identifié. Il rejoue ensuite les contrôles de la phase et conserve les preuves de chaque tentative. Le [guide de validation](docs/validation.md) décrit les plafonds et la protection des tests approuvés.
+
 ## Vérifications et suivi
 
 ```powershell

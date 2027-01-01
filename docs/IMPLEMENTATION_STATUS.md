@@ -90,3 +90,24 @@ Les opérations dont l’issue reste incertaine bloquent le rejeu. Le mode séqu
 - `ad0b84b` — `feat(workflow): reconcile checkpoints and wait for quota`
 - `489372a` — `feat(cli): supervise pause stop and resume`
 - Le commit `docs: record phase 3 validation` ajoute le bilan. Branche dédiée `devpilot/phase-3`.
+
+## Phase 4 — Réparation automatique et qualité
+
+**Statut** — Implémentée et validée sur Windows avec un prestataire Codex simulé et des contrôles locaux indépendants. La réparation se limite aux échecs de code diagnostiqués. La publication automatique des projets reste inactive.
+
+| Critère | Résultat |
+| --- | --- |
+| Classification et preuve | Codes de sortie, durée, révision, extraits filtrés et empreinte normalisée. Le runner bloque une suite vide, même avec un code de sortie zéro. |
+| Réparation suivie d’un nouveau contrôle | Le prestataire simulé a corrigé un fichier d’implémentation jetable. Le contrôle indépendant initialement en échec a ensuite réussi. Les deux séries sont présentes dans SQLite. |
+| Arrêt borné | L’erreur persistante bloque la suite après deux réparations sans progrès. Les budgets de tours et de réparations ont été vérifiés séparément. |
+| Quota et reprise | Une attente de quota pendant une réparation conserve le compteur et la cible. Le tour interrompu par le quota ne consomme pas de réparation supplémentaire. |
+| Intégrité | Les tests ou scripts modifiés après approbation sont refusés. Un contrôle ne peut pas valider une révision modifiée pendant son exécution. Les approbations antérieures restent lisibles, avec réapprobation nécessaire pour activer les réparations. |
+| Validation complète | `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run build`, `npm.cmd test`. 56 tests réussis. La CLI compilée a vérifié le parcours nominal, l’arrêt après deux réparations, les rapports Markdown et JSON, le refus d’un test modifié et le blocage d’une suite vide au code zéro. |
+
+Voir le [guide de validation](validation.md) pour les diagnostics, les plafonds et les preuves. Les tours de réparation du contrôle d’intégration sont simulés. Aucun appel au modèle réel n’a été lancé.
+
+- `77ccca7` — `feat(validation): repair verified failures with bounded retests`
+- `c35a8de` — `feat(cli): seal verification inputs and report repair evidence`
+- Le commit `docs: record phase 4 validation` ajoute le bilan. Branche dédiée `devpilot/phase-4`.
+
+La phase 5 reste en attente.
