@@ -69,6 +69,7 @@ export async function createDashboard(initialDirectory: string | null = null, po
   });
 
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(index));
+  app.get('/favicon.ico', async (_request, reply) => reply.code(204).send());
   app.get('/assets/:file', async (request, reply) => {
     const { file } = z.object({ file: z.string().regex(/^[\w-]+\.(?:js|css)$/u) }).parse(request.params);
     const contents = await readFile(new URL('assets/' + file, assets)).catch(() => null);

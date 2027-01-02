@@ -75,6 +75,11 @@ test('imports a real Codex project without a file list', async ({ page }) => {
     await page.getByRole('radio', { name: 'Codex avec ChatGPT' }).check();
     await page.getByLabel('Chemin du profil Codex dédié').fill(profile);
     await expect(page.getByRole('textbox', { name: 'Fichiers texte autorisés, un par ligne' })).toHaveCount(0);
+    expect((await page.request.get(local.url.origin + '/favicon.ico')).status()).toBe(204);
+    await page.getByLabel('Manifeste des phases').fill('absent.json');
+    await page.getByRole('button', { name: 'Prévisualiser' }).click();
+    await expect(page.getByRole('alert')).toContainText('Le manifeste des phases « absent.json »');
+    await page.getByLabel('Manifeste des phases').fill('devpilot.plan.json');
     await page.getByRole('button', { name: 'Prévisualiser' }).click();
     await expect(page.getByText('Codex peut consulter les fichiers texte du projet', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Approuver l’import' }).click();

@@ -44,6 +44,8 @@ Le script `node examples/test-mvp.mjs`, à exécuter dans le dépôt DevPilot co
 
 Pour activer la sélection automatique sur un projet déjà approuvé avec une liste fixe, terminez ou arrêtez le run, puis réimportez le projet et approuvez le nouveau périmètre. La sélection automatique protège le manifeste, la spécification, les contrôles et les configurations sensibles.
 
+Saisissez le chemin relatif du JSON dans **Manifeste des phases**. Le champ `specification` de ce JSON peut désigner un document Markdown déjà présent dans le dépôt, comme un document de reprise. Si l’import échoue, le formulaire indique si le manifeste ou le document Markdown est introuvable.
+
 Pour un projet déjà importé, `devpilot start` lancé à la racine ou dans un sous-dossier retrouve le dossier enregistré et le dernier run réconciliable. Si le plan est déjà validé, le rapport est disponible. Si un run terminé en échec ou arrêté contient des phases validées, vérifiez et intégrez leurs changements puis réimportez leur préfixe vérifié avant un nouveau run. Utilisez **Importer un projet** pour revoir un périmètre modifié.
 
 ## Contrôler les exécutions

@@ -30,7 +30,7 @@ export function localPath(root: string, name: string): string {
   return resolve(root, ...parts);
 }
 
-export async function projectFile(root: string, name: string): Promise<string> {
+export async function projectFile(root: string, name: string, label = 'Le fichier du projet'): Promise<string> {
   const expected = localPath(root, name);
   try {
     const actual = await realpath(expected);
@@ -41,7 +41,7 @@ export async function projectFile(root: string, name: string): Promise<string> {
   } catch (error) {
     if (error instanceof DevPilotError) throw error;
   }
-  throw new DevPilotError('configuration', 'A required project file is missing or unreadable.');
+  throw new DevPilotError('configuration', `${label} « ${name} » est introuvable ou illisible dans le dossier du projet.`);
 }
 
 export async function readText(file: string, limit: number): Promise<string> {
@@ -90,7 +90,7 @@ export async function loadPlan(directory: string, manifest = 'devpilot.plan.json
   if (!(await lstat(root)).isDirectory() || extname(manifest).toLowerCase() !== '.json') {
     throw new DevPilotError('configuration', 'A project directory and a relative JSON manifest are required.');
   }
-  const manifestPath = await projectFile(root, manifest);
+  const manifestPath = await projectFile(root, manifest, 'Le manifeste des phases');
   const raw = await readText(manifestPath, 256 * 1024);
   let data: unknown;
   try { data = JSON.parse(raw); } catch { throw new DevPilotError('configuration', 'The plan is not valid JSON.'); }
@@ -100,11 +100,11 @@ export async function loadPlan(directory: string, manifest = 'devpilot.plan.json
     throw new DevPilotError('configuration', 'Invalid plan fields: ' + fields.slice(0, 10).join(', ') + '.');
   }
   const order = orderedPhases(parsed.data);
-  const specPath = await projectFile(root, parsed.data.specification);
+  const specPath = await projectFile(root, parsed.data.specification, 'Le cahier des charges');
   if (!['.md', '.markdown'].includes(extname(specPath).toLowerCase())) {
     throw new DevPilotError('configuration', 'The specification must be a Markdown file.');
   }
-  const specification = await readText(specPath, 64 * 1024);
+  const specification = await readText(specPath, 96 * 1024);
   if (!specification.trim()) throw new DevPilotError('configuration', 'The specification is empty.');
   const digest = createHash('sha256').update(JSON.stringify([manifestPath, specPath, raw, specification])).digest('hex');
   const loaded: LoadedPlan = { root, manifest, specPath, specification, digest, order, plan: parsed.data };

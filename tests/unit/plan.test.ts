@@ -19,6 +19,17 @@ export function fixturePlan(phases: Phase[]): Plan {
 }
 
 describe('ordered project manifest', () => {
+  it('identifies missing import files and accepts a larger handoff within the prompt budget', async () => {
+    const path = await mkdtemp(join(tmpdir(), 'devpilot-plan-'));
+    onTestFinished(() => removeFixture(path, 'devpilot-plan-'));
+    await expect(loadPlan(path)).rejects.toThrow('Le manifeste des phases « devpilot.plan.json »');
+    await writeFile(join(path, 'devpilot.plan.json'), JSON.stringify(fixturePlan([phase('one')])));
+    await expect(loadPlan(path)).rejects.toThrow('Le cahier des charges « spec.md »');
+    const handoff = '# Spécification\n' + 'a'.repeat(75 * 1024);
+    await writeFile(join(path, 'spec.md'), handoff);
+    expect((await loadPlan(path)).specification).toBe(handoff);
+  });
+
   it('uses dependencies first and manifest order for eligible siblings', () => {
     const order = orderedPhases(fixturePlan([phase('third', ['first']), phase('first'), phase('last')]));
     expect(order.map(({ id }) => id)).toEqual(['first', 'third', 'last']);
