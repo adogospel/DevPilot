@@ -11,3 +11,11 @@ Le client consomme séparément stderr et stdout. Les logs utilisent des message
 Sous Windows, Codex applique le confinement des outils via le sandbox de la plateforme. Le smoke test sélectionne le mode `elevated` de Codex, distinct d’une exécution de DevPilot en administrateur. Une politique d’entreprise, une configuration globale du poste ou un binaire modifié restent des éléments de confiance hors du contrôle de DevPilot. Le smoke test réel doit rester limité au dossier jetable et à une installation connue. [Sandbox officiel sur Windows](https://learn.chatgpt.com/docs/windows/windows-sandbox).
 
 Les démonstrations nominales demandent un thread éphémère. Le test d’interruption et de reprise réel conserve une session dans le profil Codex dédié. En cas d’arrêt dont l’issue n’est pas confirmée, DevPilot conserve le verrou et le répertoire temporaire pour faciliter le contrôle du processus. La procédure Windows indique comment les retirer après vérification.
+
+## Pilote et publication du MVP
+
+Le pilote Codex réel reçoit la spécification et le contenu des fichiers texte nommés dans la portée. L’appel est explicite et soumis au quota inclus du compte ChatGPT. Le serveur reçoit une demande de proposition JSON en lecture seule. Le client désactive les outils configurables de son profil dédié et bloque le tour si un outil est observé. Le moteur applique uniquement les remplacements validés aux chemins du worktree. Les chemins hors périmètre, liens redirigés, fichiers de configuration sensibles et définitions d’automatisation sont refusés.
+
+La revue d’une proposition porte sur une empreinte du worktree et précède l’exécution des contrôles en mode réel. Les commandes de validation approuvées utilisent les droits locaux du compte et peuvent exécuter le code proposé. Examiner les modifications et utiliser un dossier ou un compte Windows de confiance pour un premier pilote.
+
+La publication utilise une branche de run, un commit créé à partir des fichiers autorisés et une vérification du SHA distant. La recherche de secrets couvre les fichiers modifiés et les objets de l’historique sortant dans des limites explicites de taille. Elle reconnaît des formats connus. L’examen humain reste pertinent avant de publier. Les workflows déjà configurés sur GitHub peuvent réagir à un push autorisé.

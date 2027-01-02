@@ -110,4 +110,22 @@ Voir le [guide de validation](validation.md) pour les diagnostics, les plafonds 
 - `c35a8de` — `feat(cli): seal verification inputs and report repair evidence`
 - Le commit `docs: record phase 4 validation` ajoute le bilan. Branche dédiée `devpilot/phase-4`.
 
-La phase 5 reste en attente.
+## Phase 5 — Git, GitHub et sécurité
+
+**Statut** — MVP validé sur Windows avec Codex simulé et un dépôt bare local. Le pilote Codex réel est disponible après autorisation du périmètre et du quota. Le parcours authentifié reste à vérifier avec un compte ChatGPT sur le poste cible.
+
+| Critère | Preuve |
+| --- | --- |
+| Préflight et isolation | Révision de départ approuvée, identité Git vérifiée, worktree et branche propres au run. Le dépôt source reste inchangé. |
+| Autorisations | Profils localement approuvés, fichiers exacts, décisions persistantes via `approvals`, `approve` et `deny`. Une destination absente suspend le run et une création privée exige une décision distincte. |
+| Commits et publication | Un commit par phase validée qui a des changements. Contrôle de la portée, recherche de secrets dans les modifications et l’historique, refus des URL réécrites et vérification du SHA distant. |
+| Défaillances | Le test du MVP combine quota, coupure, refus de push, reprise et contrôles locaux. Le SHA publié a été vérifié après trois commits distincts sur un dépôt bare local. |
+| Pilote réel | App Server `0.175.0`, proposition JSON bornée, application dans le worktree et revue avant exécution des contrôles. Le protocole de sortie structurée est testé avec le simulateur. |
+
+`npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run build` et les 64 tests de `npm.cmd test` ont réussi. `node examples/test-mvp.mjs` a aussi réussi avec la CLI compilée. Le test de création utilise un simulateur GitHub CLI. Le [guide du MVP](mvp.md) décrit le test sur un dépôt jetable et le premier essai sur un projet de confiance.
+
+- `e0f88ec` — `feat(git): isolate and verify managed publications`
+- `f6c9bb8` — `feat(cli): expose scoped MVP runs and publication approvals`
+- Le bilan et le guide complètent la phase 5 sur `devpilot/phase-1`, la branche par défaut de DevPilot.
+
+La phase 6 reste en attente.

@@ -53,6 +53,10 @@ Le superviseur peut fonctionner hors du terminal avec `start --detach`. Utiliser
 
 Le moteur peut tenter une réparation après un échec de validation identifié. Il rejoue ensuite les contrôles de la phase et conserve les preuves de chaque tentative. Le [guide de validation](docs/validation.md) décrit les plafonds et la protection des tests approuvés.
 
+## Tester le MVP
+
+Après `npm.cmd run build`, lancer `node examples/test-mvp.mjs`. L’essai publie trois commits sur un dépôt bare jetable et vérifie la reprise après un refus de push. Le [guide du MVP](docs/mvp.md) explique ensuite comment préparer un pilote Codex réel sur un petit projet, examiner les changements et autoriser leur publication.
+
 ## Vérifications et suivi
 
 ```powershell
