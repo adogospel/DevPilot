@@ -101,7 +101,7 @@ input.on('line', (line) => {
       if (scenario === 'offline-once' && journal.probes++ === 0) {
         persist();
         send({ id, error: { code: -32000, message: 'Temporarily unavailable.' } });
-      } else if (scenario === 'quota' && journal.resets.length === 2) {
+      } else if (['quota', 'mvp'].includes(scenario) && journal.resets.length === 2) {
         const [short, weekly] = journal.resets;
         const now = Date.now();
         const window = (ti: number, windowDurationMins: number) => ({
@@ -168,11 +168,18 @@ input.on('line', (line) => {
       if (scenario === 'no-start-response') break;
       send(reply);
       if (scenario === 'early' || scenario === 'interrupt') break;
+      if (scenario === 'structured') {
+        if (!params?.outputSchema) { send(finish('failed', threadId, turns, 'badRequest')); break; }
+        send({ method: 'item/completed', params: { threadId, turnId: turns,
+          item: { type: 'agentMessage', phase: 'final_answer', text: '{"files":[]}' } } });
+        send(finish('completed'));
+        break;
+      }
       if (scenario === 'slow') {
         completionTimer = setTimeout(() => send(finish('completed')), 2_000);
         break;
       }
-      if (scenario === 'quota' && turnNumber === 1) {
+      if (['quota', 'mvp'].includes(scenario) && turnNumber === 1) {
         const now = Date.now();
         journal.resets = [now + 1_000, now + 3_000];
         send(finish('failed'));
@@ -186,7 +193,7 @@ input.on('line', (line) => {
         send(finish('failed', threadId, turns, 'badRequest'));
         break;
       }
-      if (scenario === 'disconnect-once' && turnNumber === 1) {
+      if ((scenario === 'disconnect-once' && turnNumber === 1) || (scenario === 'mvp' && turnNumber === 2)) {
         finish('completed');
         setTimeout(crash, 150);
         break;

@@ -24,6 +24,7 @@ export function runProcess(invocation: Invocation, options: {
   signal?: AbortSignal;
   onStdout?: (data: Buffer) => void;
   onStderr?: (data: Buffer) => void;
+  input?: string;
 }): Promise<ProcessResult> {
   const started = performance.now();
   if (options.signal?.aborted) {
@@ -34,7 +35,7 @@ export function runProcess(invocation: Invocation, options: {
     const nullDevice = windows ? 'NUL' : '/dev/null';
     const child = spawn(invocation.file, invocation.args, {
       cwd: options.cwd, shell: false, windowsHide: true, detached: !windows,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       env: {
         ...safeChildEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
         npm_config_userconfig: nullDevice, npm_config_offline: 'true',
@@ -68,8 +69,8 @@ export function runProcess(invocation: Invocation, options: {
         try { process.kill(-pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
       } else child.kill('SIGKILL');
       killDeadline = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         child.unref();
         finish(null, false);
       }, 5_000);
@@ -80,13 +81,15 @@ export function runProcess(invocation: Invocation, options: {
     options.signal?.addEventListener('abort', abort, { once: true });
     if (options.signal?.aborted) abort();
     child.once('error', () => { reason ??= 'spawnError'; });
+    child.stdin?.on('error', () => { /* The process result determines success. */ });
+    child.stdin?.end(options.input);
     child.once('close', (code) => finish(code, true));
-    child.stdout.on('data', (data: Buffer) => {
+    child.stdout?.on('data', (data: Buffer) => {
       outputBytes += data.length;
       if (outputBytes > options.maxOutputBytes) stop('outputLimit');
       else if (!reason) options.onStdout?.(data);
     });
-    child.stderr.on('data', (data: Buffer) => {
+    child.stderr?.on('data', (data: Buffer) => {
       outputBytes += data.length;
       if (outputBytes > options.maxOutputBytes) stop('outputLimit');
       else if (!reason) options.onStderr?.(data);

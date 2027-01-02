@@ -25,6 +25,7 @@ interface ActiveTurn {
   reject: (error: DevPilotError) => void;
   early: Map<string, Completion>;
   earlyItems: ItemEvent[];
+  proposals: Map<string, string>;
   approvalRefused: boolean;
   cancel: AbortController;
   interrupt?: Promise<void>;
@@ -61,8 +62,10 @@ export class AppServerAdapter implements CodexAdapter {
   private loaded: ThreadRef | undefined;
   private loading = false;
   private closing?: Promise<void>;
+  private readonly outputSchema: object | undefined;
 
-  constructor(private readonly processSpec: ServerProcess, settings: { log?: Log; requestTimeoutMs?: number } = {}) {
+  constructor(private readonly processSpec: ServerProcess, settings: { log?: Log; requestTimeoutMs?: number; outputSchema?: object } = {}) {
+    this.outputSchema = settings.outputSchema;
     this.log = settings.log ?? createLogger();
     this.rpc = new StdioRpc(processSpec, this.log, settings.requestTimeoutMs ?? 10_000);
     this.rpc.events.on('notification', (method, params) => this.onNotification(method, params));
@@ -129,13 +132,16 @@ export class AppServerAdapter implements CodexAdapter {
       throw new DevPilotError('permission', 'The stored Codex session does not match the approved workspace.');
     }
     const page = wire.parse(wire.turnPage, await this.rpc.request('thread/turns/list', {
-      threadId: thread.id, limit: 50, sortDirection: 'desc', itemsView: 'notLoaded',
+      threadId: thread.id, limit: this.outputSchema ? 1 : 50, sortDirection: 'desc',
+      itemsView: this.outputSchema ? 'full' : 'notLoaded',
     }), 'thread/turns/list');
     const turn = page.data.find(({ id }) => id === turnId);
     if (!turn) return null;
     if (turn.status === 'inProgress') return 'inProgress';
     if (turn.status === 'completed' && turn.error) throw new DevPilotError('protocol', 'The stored turn has contradictory status.');
-    return { threadId: thread.id, turnId, status: turn.status, approvalRefused: false,
+    const proposal = this.outputSchema ? turn.items?.findLast((item) => agentProposal(item) !== undefined) : undefined;
+    const value = proposal ? agentProposal(proposal) : undefined;
+    return { threadId: thread.id, turnId, status: turn.status, approvalRefused: false, ...(value !== undefined && { proposal: value }),
       failure: turn.status === 'failed' ? wire.turnFailure(turn.error?.codexErrorInfo) : null };
   }
 
@@ -157,7 +163,7 @@ export class AppServerAdapter implements CodexAdapter {
     void deferred.promise.catch(() => undefined);
     const active: ActiveTurn = {
       threadId: thread.id, completion: deferred.promise, resolve: deferred.resolve, reject: deferred.reject,
-      early: new Map(), earlyItems: [], approvalRefused: false, cancel: new AbortController(), done: Promise.resolve(),
+      early: new Map(), earlyItems: [], proposals: new Map(), approvalRefused: false, cancel: new AbortController(), done: Promise.resolve(),
     };
     this.active = active;
     const task = this.executeTurn(active, prompt, timeoutMs, options?.signal).finally(() => {
@@ -279,6 +285,7 @@ export class AppServerAdapter implements CodexAdapter {
         approvalPolicy: 'never',
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
         serviceTier: 'default',
+        ...(this.outputSchema && { outputSchema: this.outputSchema }),
       }, true);
       const ref = Object.freeze({ threadId: active.threadId, turnId: start.turn.id });
       active.ref = ref;
@@ -295,13 +302,14 @@ export class AppServerAdapter implements CodexAdapter {
         terminal = await this.cancelAndWait(active, ref);
       }
       const status = terminal.turn.status;
+      const proposal = active.proposals.get(ref.turnId);
       const result: TurnResult = {
         ...ref, status, approvalRefused: active.approvalRefused,
         failure: status === 'failed' ? wire.turnFailure(terminal.turn.error?.codexErrorInfo) : null,
       };
       this.emit({ kind: 'turnFinished', result });
       if (deadline.aborted) throw new DevPilotError('timeout', 'The turn exceeded its time limit.');
-      return result;
+      return proposal !== undefined ? { ...result, proposal } : result;
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -341,6 +349,19 @@ export class AppServerAdapter implements CodexAdapter {
       const { threadId, turnId } = event.data;
       const active = this.active;
       if (active?.threadId !== threadId) return;
+      if (this.outputSchema && (!active.ref || active.ref.turnId === turnId) &&
+          !['agentMessage', 'userMessage', 'reasoning', 'plan', 'contextCompaction'].includes(event.data.item.type)) {
+        active.approvalRefused = true;
+        this.emit({ kind: 'approvalDenied' });
+        active.cancel.abort();
+      }
+      const proposal = this.outputSchema && method === 'item/completed' ? agentProposal(event.data.item) : undefined;
+      if (proposal !== undefined && (!active.ref || active.ref.turnId === turnId)) {
+        if (active.proposals.size >= 4 && !active.proposals.has(turnId)) {
+          throw new DevPilotError('protocol', 'Too many candidate structured outputs.');
+        }
+        active.proposals.set(turnId, proposal);
+      }
       const item: ItemEvent = { kind: 'item', stage: method === 'item/started' ? 'started' : 'completed', turn: { threadId, turnId } };
       if (active.ref?.turnId === turnId) this.emit(item);
       if (!active.ref && active.earlyItems.length < 128) active.earlyItems.push(item);
@@ -386,4 +407,9 @@ export class AppServerAdapter implements CodexAdapter {
       }
     }
   }
+}
+
+function agentProposal(item: { type: string; [key: string]: unknown }): string | undefined {
+  return item.type === 'agentMessage' && typeof item.text === 'string' && item.text.length <= 64_000 &&
+    (item.phase === 'final_answer' || item.phase == null) ? item.text : undefined;
 }

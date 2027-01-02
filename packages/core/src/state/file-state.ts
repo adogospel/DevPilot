@@ -11,6 +11,10 @@ import { readText, within } from '../planning/plan.js';
 import { bindingSchema } from '../validation/checks.js';
 import { DevPilotError } from '../../../shared/src/errors.js';
 import { openDatabase, transaction } from './sqlite.js';
+import { gitPolicySchema } from '../publication/policy.js';
+import type { Destination } from '../publication/policy.js';
+import { decide, decisionSchema } from '../publication/decisions.js';
+import type { Decision } from '../publication/decisions.js';
 
 const registrationSchema = z.strictObject({
   version: z.literal(1), project: projectIdSchema, root: z.string(), manifest: z.string(),
@@ -19,6 +23,7 @@ const registrationSchema = z.strictObject({
   branch: z.string().nullable(), remoteHash: z.string().nullable(),
   bindings: z.record(projectIdSchema, z.record(projectIdSchema, bindingSchema)),
   validationSeal: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  git: gitPolicySchema.optional(),
 });
 export type Registration = z.infer<typeof registrationSchema>;
 
@@ -26,13 +31,14 @@ export function approvalDigest(registration: Registration, seal = registration.v
   const { version, project, root, digest, branch, remoteHash, bindings, imported, validationSeal } = registration;
   return createHash('sha256').update(JSON.stringify([
     version, project, root, digest, branch, remoteHash, bindings, imported, ...(seal ? [validationSeal] : []),
+    ...(registration.git ? [registration.git] : []),
   ])).digest('hex');
 }
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const controlSchema = z.enum(['pause', 'stop']);
 export type RunControl = z.infer<typeof controlSchema>;
-const resumable = new Set(['running', 'waitingQuota', 'paused', 'recovering']);
+const resumable = new Set(['running', 'waitingQuota', 'waitingApproval', 'paused', 'recovering']);
 
 function processExists(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true;
@@ -112,10 +118,42 @@ export class FileState {
     await this.write((db) => { db.prepare("DELETE FROM controls WHERE run_id=? AND action='pause'").run(runId); });
   }
 
+  async ensureDecision(decision: Decision): Promise<Decision> {
+    return this.write((db) => transaction(db, () => {
+      db.prepare('INSERT OR IGNORE INTO decisions VALUES (?,?,?,?)')
+        .run(decision.id, decision.runId, decision.project, JSON.stringify(decision));
+      return decisionSchema.parse(JSON.parse(String(db.prepare('SELECT payload FROM decisions WHERE id=?').get(decision.id)?.payload)));
+    }));
+  }
+
+  async decide(id: string, allow: boolean, destination: Destination | null): Promise<Decision> {
+    return this.write((db) => transaction(db, () => {
+      const row = db.prepare('SELECT payload FROM decisions WHERE id=?').get(id);
+      if (!row) throw new DevPilotError('configuration', 'The approval request does not exist.');
+      const current = decisionSchema.parse(JSON.parse(String(row.payload)));
+      const latest = this.latest(db, current.project);
+      if (latest?.id !== current.runId || latest.status !== 'waitingApproval') {
+        throw new DevPilotError('permission', 'The approval does not belong to the current waiting run.');
+      }
+      const updated = decide(current, allow, destination);
+      db.prepare('UPDATE decisions SET payload=? WHERE id=?').run(JSON.stringify(updated), id);
+      return updated;
+    }));
+  }
+
+  async decisions(project: string): Promise<Decision[]> {
+    return await this.query((db) => {
+      if (!db.prepare("SELECT name FROM sqlite_schema WHERE name='decisions' AND type='table'").get()) return [];
+      return db.prepare('SELECT payload FROM decisions WHERE project_id=? ORDER BY rowid DESC LIMIT 100')
+        .all(project).map(({ payload }) => decisionSchema.parse(JSON.parse(String(payload))));
+    }) ?? [];
+  }
+
   async requestControl(run: RunSnapshot, action: RunControl): Promise<'requested' | 'applied'> {
     return this.write((db) => transaction(db, () => {
       const latest = this.latest(db, run.project);
-      if (!latest || latest.id !== run.id || !resumable.has(latest.status)) {
+      if (!latest || latest.id !== run.id || (!resumable.has(latest.status) &&
+          !(action === 'stop' && latest.status === 'blocked' && latest.phases.some(({ status }) => status === 'readyToPush')))) {
         throw new DevPilotError('configuration', 'The targeted run is no longer active or resumable.');
       }
       const owner = db.prepare('SELECT pid,project_id FROM leases WHERE slot=1').get();
@@ -227,6 +265,7 @@ export class FileState {
     const removeChecks = db.prepare('DELETE FROM checks WHERE run_id=? AND phase_id=?');
     for (const [index, phase] of run.phases.entries()) {
       phaseRow.run(run.id, phase.id, index, phase.status, phase.attempts ?? 0, phase.repair?.attempts ?? 0);
+      if (phase.git) db.prepare('INSERT OR REPLACE INTO publications VALUES (?,?,?)').run(run.id, phase.id, phase.git.status);
       for (const { attempt, result, kind } of phase.turnHistory ?? []) {
         turnRow.run(run.id, phase.id, attempt, result.threadId, result.turnId, result.status, result.failure, at, kind ?? 'implementation');
       }

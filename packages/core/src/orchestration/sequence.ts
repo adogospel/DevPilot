@@ -8,9 +8,10 @@ import type { LoadedPlan } from '../planning/plan.js';
 import { DevPilotError } from '../../../shared/src/errors.js';
 import { redactText } from '../../../shared/src/redact.js';
 import { diagnosticSchema } from '../validation/diagnostics.js';
+import { destinationSchema, sha } from '../publication/policy.js';
 
-const phaseStatus = z.enum(['pending', 'running', 'validating', 'repairing', 'waitingApproval', 'waitingQuota', 'completed', 'blocked', 'failed']);
-const runStatus = z.enum(['running', 'recovering', 'waitingQuota', 'paused', 'completed', 'blocked', 'failed', 'stopped']);
+const phaseStatus = z.enum(['pending', 'running', 'validating', 'repairing', 'waitingApproval', 'waitingQuota', 'readyToPush', 'completed', 'blocked', 'failed']);
+const runStatus = z.enum(['running', 'recovering', 'waitingQuota', 'waitingApproval', 'paused', 'completed', 'blocked', 'failed', 'stopped']);
 const failure = z.object({ code: z.string(), message: z.string() });
 const turn = z.object({ threadId: z.string(), turnId: z.string(), status: z.enum(['completed', 'interrupted', 'failed']),
   failure: z.enum(['quota', 'authentication', 'sandbox', 'unknown']).nullable(), approvalRefused: z.boolean() });
@@ -47,17 +48,23 @@ const phaseState = z.object({
       excerpt: z.string().nullable(), exitCode: z.int().nullable() }).nullable(),
     rounds: z.array(z.object({ attempt: z.int().nonnegative(), checks: z.array(checkState) })),
   }).optional(),
+  git: z.object({ previous: sha, files: z.array(z.string()), target: sha.nullable(),
+    status: z.enum(['staging', 'committed', 'readyToPush', 'published', 'skipped']),
+    link: z.string().nullable(), revision: z.string().nullable() }).optional(),
 });
 
 export const runSnapshotSchema = z.strictObject({
-  version: z.literal(1), id: z.uuid(), project: z.string(), planHash: z.string(), mode: z.literal('simulated'),
-  publication: z.literal('disabled'), status: runStatus, currentPhase: z.string().nullable(),
+  version: z.literal(1), id: z.uuid(), project: z.string(), planHash: z.string(), mode: z.enum(['simulated', 'live']),
+  publication: z.enum(['disabled', 'local', 'pending', 'published']), status: runStatus, currentPhase: z.string().nullable(),
   startedAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
   thread: z.object({ id: z.string(), sessionId: z.string() }).nullable(),
   problem: failure.nullable(), phases: z.array(phaseState),
+  git: z.object({ path: z.string(), branch: z.string(), head: sha, published: sha.nullable(),
+    destination: destinationSchema.nullable(), creationAttempted: z.boolean(),
+    validationSeal: z.string().optional(), specificationSeal: z.string().optional() }).optional(),
   runtime: z.object({
     scopeHash: z.string().nullable(), revision: z.string().nullable(), scenario: z.string(),
-    pending: z.object({ kind: z.enum(['thread', 'turn', 'check']), phase: z.string(),
+    pending: z.object({ kind: z.enum(['thread', 'turn', 'check', 'apply']), phase: z.string(),
       id: z.string().nullable(), refused: z.boolean().optional() }).nullable(),
     nextCheckAt: z.iso.datetime().nullable(), quota: limitsState.nullable(), observedAt: z.iso.datetime().nullable(),
     waitingFor: z.enum(['quota', 'unknown', 'network', 'authentication']).nullable(),
@@ -72,8 +79,9 @@ const transitions: Record<PhaseState['status'], readonly PhaseState['status'][]>
   pending: ['running'], running: ['validating', 'waitingQuota', 'failed', 'blocked'],
   waitingQuota: ['running', 'repairing', 'failed', 'blocked'],
   repairing: ['waitingQuota', 'validating', 'failed', 'blocked'],
-  validating: ['repairing', 'waitingApproval', 'completed', 'failed', 'blocked'],
-  waitingApproval: ['completed', 'failed', 'blocked'], completed: [], blocked: [], failed: [],
+  validating: ['repairing', 'waitingApproval', 'readyToPush', 'completed', 'failed', 'blocked'],
+  waitingApproval: ['readyToPush', 'completed', 'failed', 'blocked'], readyToPush: ['completed', 'blocked', 'failed'],
+  completed: [], blocked: [], failed: [],
 };
 
 export function shiftPhase(phase: PhaseState, status: PhaseState['status']): void {

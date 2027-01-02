@@ -92,6 +92,7 @@ export const threadMetadata = z.object({ thread: z.object({ id, sessionId: id.op
 export const turnPage = z.object({ data: z.array(z.object({
   id, status: z.union([z.literal('inProgress'), finalStatus]),
   error: z.object({ codexErrorInfo: z.unknown() }).nullable(),
+  items: z.array(z.looseObject({ type: z.string() })).optional(),
 })).max(50) });
 export const startTurn = z.object({
   turn: z.object({ id, status: z.union([z.literal('inProgress'), finalStatus]) }),
@@ -105,7 +106,7 @@ export const completed = z.object({
   }),
 }).refine(({ turn }) => turn.status !== 'completed' || turn.error === null);
 
-export const item = z.object({ threadId: id, turnId: id, item: z.object({ type: z.string() }) });
+export const item = z.object({ threadId: id, turnId: id, item: z.looseObject({ type: z.string() }) });
 
 export function turnFailure(info: unknown): TurnFailure {
   if (info === 'usageLimitExceeded') return 'quota';

@@ -100,6 +100,7 @@ export interface TurnResult extends TurnRef {
   status: TurnStatus;
   failure: TurnFailure | null;
   approvalRefused: boolean;
+  proposal?: string;
 }
 
 export type CodexEvent =

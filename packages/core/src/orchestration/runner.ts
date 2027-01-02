@@ -10,6 +10,7 @@ import { redactText } from '../../../shared/src/redact.js';
 import { shiftPhase } from './sequence.js';
 import type { PhaseState, RecordedCheck, RunSnapshot } from './sequence.js';
 import { planRepair, repairPrompt } from './repair.js';
+import { ApprovalPending } from '../publication/decisions.js';
 
 type Runtime = NonNullable<RunSnapshot['runtime']>;
 type Control = 'pause' | 'stop' | null;
@@ -32,6 +33,11 @@ export interface SequenceOptions {
   reconcile?: boolean;
   autoRecover?: boolean;
   repairEnabled?: boolean;
+  preparePrompt?: (phase: Phase, prompt: string, signal: AbortSignal) => Promise<string>;
+  materialize?: (phase: PhaseState, result: TurnResult, signal: AbortSignal) => Promise<void>;
+  review?: (phase: PhaseState, signal: AbortSignal) => Promise<void>;
+  finalize?: (phase: PhaseState, save: () => Promise<void>, signal: AbortSignal) => Promise<void>;
+  providerDenied?: (phase: PhaseState) => Promise<void>;
 }
 
 export function makeRuntime(scopeHash: string | null = null, scenario = 'success'): Runtime {
@@ -88,6 +94,13 @@ class Sequence {
         if (!phase.dependsOn.every((id) => completed.includes(id))) {
           throw new DevPilotError('protocol', 'Dependencies must be validated before starting a phase.');
         }
+        if (state.status === 'readyToPush') {
+          if (!this.options.finalize) throw new DevPilotError('permission', 'Publication requires the original approved Git scope.');
+          await this.options.finalize(state, () => this.save(), this.signal);
+          await this.change(state, 'completed');
+          this.active = undefined;
+          continue;
+        }
         if (state.status === 'pending') await this.change(state, 'running');
         await this.options.verify(this.signal);
         do {
@@ -105,7 +118,7 @@ class Sequence {
       this.fail(error);
     } finally {
       await this.closeProvider();
-      const resumable = ['paused', 'recovering', 'waitingQuota'].includes(this.run.status);
+      const resumable = ['paused', 'recovering', 'waitingQuota', 'waitingApproval'].includes(this.run.status);
       this.run.finishedAt = resumable ? null : new Date(this.clock.now()).toISOString();
       await this.save();
     }
@@ -261,6 +274,7 @@ class Sequence {
       if (result) {
         prompt = 'Resume only unfinished work from the recorded turn. Preserve existing changes and review the last result.\n' + prompt;
       }
+      prompt = await this.options.preparePrompt?.(phase, prompt, this.signal) ?? prompt;
       state.attempts = (state.attempts ?? 0) + 1;
       this.runtime.pending = { kind: 'turn', phase: state.id, id: null };
       await this.save();
@@ -309,10 +323,17 @@ class Sequence {
         (this.runtime.pending?.id && this.runtime.pending.id !== result.turnId)) {
       throw new DevPilotError('protocol', 'The terminal event does not match the saved turn.');
     }
+    if (result.status === 'completed' && !result.approvalRefused && this.options.materialize) {
+      this.runtime.pending = { kind: 'apply', phase: state.id, id: result.turnId };
+      await this.save();
+      await this.options.materialize(state, result, this.signal);
+    }
+    const stored: TurnResult = { threadId: result.threadId, turnId: result.turnId, status: result.status,
+      failure: result.failure, approvalRefused: result.approvalRefused };
     const repair = state.repair;
     const kind = repair?.pending ? 'repair' : 'implementation';
-    state.turn = result;
-    (state.turnHistory ??= []).push({ attempt: state.attempts ?? 1, result, kind });
+    state.turn = stored;
+    (state.turnHistory ??= []).push({ attempt: state.attempts ?? 1, result: stored, kind });
     if (repair?.pending && !result.approvalRefused && (
       result.status === 'completed' || (result.status === 'failed' && result.failure !== 'quota' && result.failure !== 'authentication')
     )) {
@@ -321,6 +342,7 @@ class Sequence {
     }
     this.runtime.pending = null;
     await this.save();
+    if (result.approvalRefused) await this.options.providerDenied?.(state);
     if (!this.signal.aborted) {
       await this.capture();
       await this.save();
@@ -329,6 +351,7 @@ class Sequence {
 
   private async validate(phase: Phase, state: PhaseState): Promise<RecordedCheck | null> {
     await this.options.verify(this.signal);
+    await this.options.review?.(state, this.signal);
     const savedFailure = state.checks.find(({ outcome }) => outcome !== 'passed');
     if (savedFailure) return savedFailure;
     for (const check of phase.checks.slice(state.checks.length)) {
@@ -363,6 +386,10 @@ class Sequence {
     await this.options.verify(this.signal);
     await this.guard();
     state.validation = phase.humanValidation ? 'human' : 'checks';
+    if (this.options.finalize) {
+      await this.change(state, 'readyToPush');
+      await this.options.finalize(state, () => this.save(), this.signal);
+    }
     await this.change(state, 'completed');
     return null;
   }
@@ -455,6 +482,14 @@ class Sequence {
   private fail(error: unknown): void {
     const problem = safeError(error);
     this.run.problem = { code: problem.code, message: redactText(problem.message) };
+    if (error instanceof ApprovalPending) {
+      this.run.status = 'waitingApproval';
+      return;
+    }
+    if (this.active?.status === 'readyToPush') {
+      this.run.status = 'blocked';
+      return;
+    }
     if (this.runtime.pending) {
       const recoverable = this.runtime.pending.kind === 'turn' && this.runtime.pending.id !== null && problem.code !== 'permission';
       this.run.status = recoverable ? 'recovering' : 'blocked';

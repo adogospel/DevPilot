@@ -25,6 +25,10 @@ const migrations = [
     "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'implementation'",
     'ALTER TABLE checks ADD COLUMN diagnostic TEXT',
   ],
+  [
+    'CREATE TABLE decisions (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), project_id TEXT NOT NULL, payload TEXT NOT NULL) STRICT',
+    'CREATE INDEX decisions_project ON decisions(project_id)',
+  ],
 ];
 
 export function transaction<T>(db: DatabaseSync, action: () => T): T {

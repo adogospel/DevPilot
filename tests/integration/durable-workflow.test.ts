@@ -93,7 +93,7 @@ describe('durable phase 3 workflow', () => {
     expect(result.run.phases[0]?.turnHistory?.map(({ result }) => result.status)).toEqual(['failed', 'completed']);
     const db = new DatabaseSync(join(fixture.store.root, 'devpilot.sqlite'), { readOnly: true });
     try {
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
       expect(db.prepare('SELECT count(*) AS amount FROM turns').get()?.amount).toBe(3);
       expect(db.prepare('SELECT count(*) AS amount FROM quota_snapshots').get()?.amount).toBeGreaterThanOrEqual(2);
       expect(db.prepare("SELECT count(*) AS amount FROM events WHERE type='waitingQuota'").get()?.amount).toBeGreaterThan(0);

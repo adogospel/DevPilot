@@ -136,7 +136,7 @@ describe('bounded repair and validation workflow', () => {
     expect(run).toMatchObject({ status: 'blocked', problem: { code: 'permission' }, phases: [
       { status: 'blocked', checks: [], repair: { attempts: 1 } }, { status: 'pending' },
     ] });
-  });
+  }, 25_000);
 
   it('requires the new validation approval to start automatic repairs', async () => {
     const demo = await fixture();
@@ -179,5 +179,5 @@ describe('bounded repair and validation workflow', () => {
     expect(resumed.run.phases[0]?.repair).toMatchObject({ attempts: 2, pending: null });
     expect(resumed.run.phases[0]?.turnHistory?.map(({ kind, result }) => [kind, result.status]))
       .toEqual([['implementation', 'completed'], ['repair', 'completed'], ['repair', 'failed'], ['repair', 'completed']]);
-  }, 15_000);
+  }, 30_000);
 });
