@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isAbsolute } from 'node:path';
 import Fastify from 'fastify';
 import { z } from 'zod';
@@ -23,6 +24,7 @@ const importInput = z.strictObject({
   projectDir: z.string().max(1024).refine(isAbsolute), plan: z.string().min(1).max(300),
   completed: z.array(projectIdSchema).max(100), git: z.boolean(), live: z.boolean(),
   write: z.array(z.string().min(1).max(300)).max(100).optional(), rememberQuota: z.boolean(),
+  autonomous: z.boolean().optional(),
   codexHome: z.string().max(1024).refine(isAbsolute).optional(), publishTo: z.string().max(300).optional(),
   createPrivate: z.string().max(220).optional(), digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 });
@@ -85,6 +87,14 @@ export async function createDashboard(initialDirectory: string | null = null, po
   const readProject = async (id: string) => {
     const { project, root, manifest, imported, git, digest, allowIncludedQuota, approvedAt, branch } = await store.readRegistration(id);
     const run = await store.readRun(id);
+    const approval = /^Approval required: ([a-f0-9]{24})\.$/u.exec(run?.problem?.message ?? '')?.[1];
+    if (run?.status === 'waitingApproval' && approval) {
+      const decision = (await store.decisions(id)).find((item) => item.id === approval);
+      if (decision && decision.status !== 'pending') run.problem = null;
+      if (decision?.status === 'pending' && decision.action === 'validatePhase') {
+        run.problem = { code: 'permission', message: 'Cette phase attend la validation manuelle de ses critères dans Approbations.' };
+      }
+    }
     return { project, root, manifest, imported, git, digest, allowIncludedQuota: !!allowIncludedQuota, approvedAt, branch,
       mode: git?.mode ?? 'simulated', run, resumable: canResume(run), control: run ? await store.control(run.id) : null };
   };
@@ -105,8 +115,8 @@ export async function createDashboard(initialDirectory: string | null = null, po
         ({ id: phase, title, acceptance, dependsOn, checks, humanValidation })) ?? [] };
   });
   app.post('/api/projects/import', async (request) => {
-    const { digest, codexHome, publishTo, createPrivate, write, ...options } = importInput.parse(request.body);
-    return registerProject({ ...options, ...(write && { write }), ...(codexHome && { codexHome }), ...(publishTo && { publishTo }),
+    const { digest, codexHome, publishTo, createPrivate, write, autonomous, ...options } = importInput.parse(request.body);
+    return registerProject({ ...options, ...(autonomous && { autonomous }), ...(write && { write }), ...(codexHome && { codexHome }), ...(publishTo && { publishTo }),
       ...(createPrivate && { createPrivate }), ...(digest ? { approve: digest } : { dryRun: true }) });
   });
   app.post('/api/projects/:id/start', async (request) => {
@@ -164,7 +174,25 @@ export async function createDashboard(initialDirectory: string | null = null, po
   app.post('/api/approvals/:id/decide', async (request) => {
     const { id } = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/u) }).parse(request.params);
     const { allow, remote } = z.strictObject({ allow: z.boolean(), remote: z.string().max(300).optional() }).parse(request.body);
-    return store.decide(id, allow, remote ? githubDestination(remote) : null);
+    const decision = await store.decide(id, allow, remote ? githubDestination(remote) : null);
+    if (!allow) return { ...decision, resumed: false };
+    try {
+      const registration = await store.readRegistration(decision.project);
+      const pending = (await store.decisions(decision.project)).some((item) => item.runId === decision.runId && item.status === 'pending');
+      if (!pending && (registration.git?.mode !== 'live' || registration.allowIncludedQuota)) {
+        // The runner can still be releasing its lease after persisting the approval checkpoint.
+        for (let retry = 0; retry < 10; retry++) {
+          const dispatching = (await store.queue()).some((item) => item.project_id === decision.project && item.state === 'dispatching');
+          if (!dispatching && await store.activeProject() !== decision.project) break;
+          await delay(250);
+        }
+        const queued = await queueProject(decision.project, 'resume', false, decision.runId);
+        return { ...decision, resumed: queued.action === 'resume' && queued.state === 'queued' };
+      }
+    } catch (error) {
+      return { ...decision, resumed: false, continuationProblem: safeError(error).message };
+    }
+    return { ...decision, resumed: false };
   });
 
   const streams = new Set<ServerResponse>();

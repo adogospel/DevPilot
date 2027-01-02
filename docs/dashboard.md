@@ -59,3 +59,9 @@ Pour un projet déjà importé, `devpilot start` lancé à la racine ou dans un 
 - **Journaux** affiche les 200 derniers événements du run et les extraits filtrés des contrôles. **Rapports** conserve un accès aux 30 derniers runs du projet. **Paramètres** règle le thème et les notifications locales du navigateur. Celles-ci nécessitent l’autorisation du navigateur et un dashboard ouvert.
 
 Le serveur écoute uniquement sur `127.0.0.1` et génère un nouveau lien de connexion à chaque lancement. Ouvrez le lien imprimé par la commande si le navigateur ne s’ouvre pas. Évitez de partager le lien de session. Le [modèle de sécurité](security.md) détaille les permissions et l’emplacement de l’état local.
+
+## Exécution autonome
+
+À l’import, activez l’autorisation durable du quota inclus puis **Exécution autonome avec contrôles automatiques**. Après l’approbation initiale du périmètre, DevPilot applique les propositions dans le worktree et exécute les contrôles du plan sans revue intermédiaire. Les phases restantes doivent chacune disposer de contrôles automatiques et n’exiger aucune validation humaine. Pour publier, utilisez une destination déjà approuvée. Un échec ou une opération hors périmètre bloque le run.
+
+En mode avec revue, le dashboard met le run en file après une approbation si le quota durable est déjà autorisé, ou si le run est simulé. Pour un run réel avec un consentement ponctuel, lancez **Reprendre** depuis le projet. L’approbation enregistrée reste valable pour la révision concernée.

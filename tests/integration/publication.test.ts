@@ -16,6 +16,7 @@ import { makeRuntime } from '../../packages/core/src/orchestration/runner.js';
 import { ManagedWorktree } from '../../packages/core/src/publication/managed.js';
 import { workspaceRevision } from '../../packages/core/src/validation/workspace-revision.js';
 import { FileState } from '../../packages/core/src/state/file-state.js';
+import type { Registration } from '../../packages/core/src/state/file-state.js';
 import { AppServerAdapter } from '../../packages/codex-adapter/src/app-server.js';
 import { safeChildEnv } from '../../packages/shared/src/process-env.js';
 import { findExecutable } from '../../packages/cli/src/environment.js';
@@ -138,7 +139,8 @@ describe('isolated publication', () => {
   it('lets the scoped model discover files and propose a creation, update and deletion', async () => {
     const f = await fixture();
     await writeFile(join(f.source, 'devpilot.plan.json'), JSON.stringify({ schemaVersion: 1, project: 'fixture', specification: 'SPEC.md',
-      phases: [{ id: 'demo', title: 'Demo', prompt: 'Update the fixture', dependsOn: [], acceptance: ['review'], checks: [], humanValidation: true }],
+      phases: [{ id: 'demo', title: 'Demo', prompt: 'Update the fixture', dependsOn: [], acceptance: ['review'],
+        checks: [{ id: 'version', command: 'node', args: ['--version'], timeoutSec: 5 }] }],
       policy: { maxRepairAttempts: 0, maxTurnsPerPhase: 2, maxTurnDurationMinutes: 1, maxRunDurationHours: 1,
         reserveQuotaPercent: 10, autoCommit: true, autoPush: false, autoCreateRepo: false, newRepoVisibility: 'private' } }));
     await writeFile(join(f.source, 'SPEC.md'), '# Fixture');
@@ -176,9 +178,10 @@ describe('isolated publication', () => {
     run.git = { path: f.worktree, branch: f.branch, head: base, destination: null, published: null, creationAttempted: false };
     const store = await FileState.open(join(f.root, 'state'));
     await store.saveRun(run);
-    const managed = new ManagedWorktree(store, { version: 1, project: run.project, root: f.source, manifest: loaded.manifest,
+    const registration: Registration = { version: 1, project: run.project, root: f.source, manifest: loaded.manifest,
       digest: loaded.digest, approvedAt: run.startedAt, imported: [], branch: 'main', remoteHash: null, bindings: {},
-      validationSeal: 'a'.repeat(64), git: { base, mode: 'live', automatic: true, profile: null, destination: null, writes: [] } }, run, loaded, f.executable);
+      validationSeal: 'a'.repeat(64), git: { base, mode: 'live', automatic: true, profile: null, destination: null, writes: [] } };
+    const managed = new ManagedWorktree(store, registration, run, loaded, f.executable);
     try {
       const result = await adapter.runTurn(await adapter.createThread(), 'Discover files and return a proposal.');
       expect(result).toMatchObject({ status: 'completed', approvalRefused: false });
@@ -196,6 +199,12 @@ describe('isolated publication', () => {
     expect(JSON.parse(decision!.scope).files).toEqual(['added.txt', 'obsolete.txt', 'source.txt']);
     await store.decide(decision!.id, true, null);
     await managed.review(run.phases[0]!, signal);
+    const autonomous = new ManagedWorktree(store, { ...registration, git: { ...registration.git!, autonomous: true } }, run, loaded, f.executable);
+    const anotherAttempt = { ...run.phases[0]!, attempts: 2 };
+    await expect(autonomous.review(anotherAttempt, signal)).resolves.toBeUndefined();
+    expect(await store.decisions(run.project)).toHaveLength(1);
+    await writeFile(join(f.worktree, 'SPEC.md'), 'outside permission');
+    await expect(autonomous.review(anotherAttempt, signal)).rejects.toMatchObject({ code: 'permission' });
   }, 60_000);
 
   it('uses a fake gh executable to verify private creation without a network request', async () => {

@@ -159,6 +159,10 @@ export class FileState {
       }
       const updated = decide(current, allow, destination);
       db.prepare('UPDATE decisions SET payload=? WHERE id=?').run(JSON.stringify(updated), id);
+      if (latest.problem?.message === 'Approval required: ' + id + '.') {
+        latest.problem = null;
+        this.persist(db, latest);
+      }
       return updated;
     }));
   }

@@ -21,6 +21,7 @@ export const gitPolicySchema = z.object({
   base: sha, writes: z.array(z.string()).max(64), destination: destinationSchema.nullable(),
   mode: z.enum(['simulated', 'live']), profile: z.string().nullable(),
   automatic: z.literal(true).optional(),
+  autonomous: z.literal(true).optional(),
 });
 export type GitPolicy = z.infer<typeof gitPolicySchema>;
 

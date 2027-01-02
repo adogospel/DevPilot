@@ -74,6 +74,8 @@ test('imports a real Codex project without a file list', async ({ page }) => {
     await page.getByLabel('Dossier du projet').fill(root);
     await page.getByRole('radio', { name: 'Codex avec ChatGPT' }).check();
     await page.getByLabel('Chemin du profil Codex dédié').fill(profile);
+    await page.getByLabel('Autoriser le quota inclus de ChatGPT pour les futurs lancements de ce périmètre').check();
+    await page.getByLabel('Exécution autonome avec contrôles automatiques').check();
     await expect(page.getByRole('textbox', { name: 'Fichiers texte autorisés, un par ligne' })).toHaveCount(0);
     expect((await page.request.get(local.url.origin + '/favicon.ico')).status()).toBe(204);
     await page.getByLabel('Manifeste des phases').fill('absent.json');
@@ -93,7 +95,7 @@ test('imports a real Codex project without a file list', async ({ page }) => {
     await expect(page.getByText('Codex peut consulter les fichiers texte du projet', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Approuver l’import' }).click();
     await expect(page.getByText('Projet approuvé. Vous pouvez le démarrer.')).toBeVisible();
-    expect((await local.store.readRegistration('automatic')).git).toMatchObject({ mode: 'live', automatic: true, writes: [] });
+    expect((await local.store.readRegistration('automatic')).git).toMatchObject({ mode: 'live', automatic: true, autonomous: true, writes: [] });
     expect(await local.store.readRun('automatic')).toBeNull();
   } finally { await local.close(); }
 });
@@ -132,9 +134,8 @@ test('imports and approves an existing phase, starts from the project, reviews, 
     await expect(page.getByRole('button', { name: 'Approuver', exact: true })).toBeDisabled();
     await page.getByLabel('J’ai vérifié ce périmètre').check();
     await page.getByRole('button', { name: 'Approuver', exact: true }).click();
-    await expect(page.getByText('Approbation enregistrée. Vous pouvez reprendre le run.')).toBeVisible();
+    await expect(page.getByText('Approbation enregistrée. Reprise mise en file.')).toBeVisible();
     await page.getByRole('button', { name: 'Projets', exact: true }).click();
-    await page.getByRole('button', { name: 'Reprendre', exact: true }).click();
     await expect(page.getByText('3 / 3 validées')).toBeVisible();
     expect((await local.store.readRun('atelier'))?.id).toBe(waiting?.id);
 

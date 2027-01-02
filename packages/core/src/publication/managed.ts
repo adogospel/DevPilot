@@ -60,6 +60,7 @@ export class ManagedWorktree {
     if (this.run.mode !== 'live') return;
     const data = this.run.git!;
     const files = await this.changes(data.path);
+    if (this.registration.git?.autonomous) return;
     await this.approve('reviewChanges', JSON.stringify({
       phase: phase.id, attempt: phase.attempts, path: data.path, files, revision: await workspaceRevision(data.path, signal),
     }));

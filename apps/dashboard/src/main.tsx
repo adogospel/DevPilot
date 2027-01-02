@@ -13,12 +13,14 @@ const sections = [
 type Section = typeof sections[number][0];
 const states: Record<string, string> = {
   idle: 'Prêt', running: 'En cours', recovering: 'Reprise', waitingQuota: 'Quota en attente', waitingApproval: 'À approuver',
+  approvalRecorded: 'Approbation enregistrée',
   paused: 'En pause', completed: 'Terminé', blocked: 'Bloqué', failed: 'Échec', stopped: 'Arrêté', pending: 'À faire',
   validating: 'Contrôles', repairing: 'Correction', readyToPush: 'Push à confirmer', queued: 'En file', dispatching: 'Démarrage',
   published: 'Publié', committed: 'Commit local', local: 'Local', disabled: 'Désactivée', skipped: 'Sans changement',
   approved: 'Approuvé', denied: 'Refusé', passed: 'Réussi', timedOut: 'Délai dépassé', staging: 'Préparation',
 };
 const readStatus = (status: string) => states[status] ?? status;
+const runStatus = (run?: RunSnapshot | null) => run?.status === 'waitingApproval' && !run.problem ? 'approvalRecorded' : run?.status ?? 'idle';
 const date = (value: string | null | undefined) => value ? new Date(value).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'Inconnu';
 const mode = (value: string) => value === 'live' ? 'Codex réel' : 'Simulation';
 const pass = (run?: RunSnapshot | null) => run?.phases.filter((phase) => phase.status === 'completed').length ?? 0;
@@ -239,8 +241,9 @@ function App() {
     setActing(true);
     setError('');
     try {
-      await api(path, body);
-      setNotice(success);
+      const result = await api<{ resumed?: boolean; continuationProblem?: string }>(path, body);
+      setNotice(result.resumed ? 'Approbation enregistrée. Reprise mise en file.' : success);
+      if (result.continuationProblem) setError(result.continuationProblem);
       setRevision((version) => version + 1);
     } catch (issue) { setError((issue as Error).message); }
     finally { setActing(false); }
@@ -321,7 +324,7 @@ function App() {
           <div><span>Phases validées</span><strong>{pass(active?.run ?? run)} <small>/ {(active?.run ?? run)?.phases.length ?? 0}</small></strong></div>
           <div><span>Phases publiées</span><strong>{pushed(active?.run ?? run)}</strong></div>
           <div><span>Approbations</span><strong>{pending.length}</strong></div></div>
-        <div className="columns"><Panel title="Exécution" aside={(active ?? current) && <Badge status={(active ?? current)?.run?.status ?? 'idle'} />}>
+        <div className="columns"><Panel title="Exécution" aside={(active ?? current) && <Badge status={runStatus((active ?? current)?.run)} />}>
           {active || current ? <><h3>{(active ?? current)?.project}</h3><p className="muted">{mode((active ?? current)!.mode)} · {(active ?? current)?.run?.currentPhase ?? 'Aucune phase active'}</p>
             {(active ?? current)?.run?.problem && <p className="banner waiting">{(active ?? current)?.run?.problem?.message}</p>}
             <p className="muted">{(active ?? current)?.run?.phases.reduce((total, phase) => total + (phase.attempts ?? 0), 0) ?? 0} tour(s)</p>
@@ -334,9 +337,9 @@ function App() {
           {!state.projects.length && <p className="empty">Aucun projet enregistré.</p>}
           <div className="project-list">{state.projects.map((project) => <button key={project.project} className={project.project === current?.project ? 'selected' : ''}
             aria-pressed={project.project === current?.project} onClick={() => choose(project.project)}><span><strong>{project.project}</strong><small className="path">{project.root}</small></span>
-            <span className="muted">{mode(project.mode)}</span><Badge status={project.run?.status ?? 'idle'} /></button>)}</div>
+            <span className="muted">{mode(project.mode)}</span><Badge status={runStatus(project.run)} /></button>)}</div>
         </Panel>
-        {current && <><Panel title={current.project} aside={<Badge status={run?.status ?? 'idle'} />}>
+        {current && <><Panel title={current.project} aside={<Badge status={runStatus(run)} />}>
           <p className="path">{current.root}</p>
           {run?.git && <dl className="facts"><div><dt>Worktree</dt><dd className="path">{run.git.path}</dd></div><div><dt>Branche</dt><dd>{run.git.branch}</dd></div></dl>}
           {run?.problem && <p className="banner waiting">{run.problem.message}</p>}

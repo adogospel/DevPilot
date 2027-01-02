@@ -49,6 +49,7 @@ export interface InitOptions extends Options {
   localRemote?: string;
   createPrivate?: string;
   rememberQuota?: boolean;
+  autonomous?: boolean;
 }
 
 interface TargetOptions extends Options {
@@ -170,6 +171,19 @@ export async function registerProject(options: InitOptions, terminal = false) {
   if (options.rememberQuota && requestedGit?.mode !== 'live') {
     throw new DevPilotError('permission', 'La permission de quota durable nécessite le mode Codex réel.');
   }
+  if (options.autonomous) {
+    if (!requestedGit?.automatic || !options.rememberQuota) {
+      throw new DevPilotError('permission', 'Le mode autonome exige Codex en mode réel, la découverte automatique et l’accord durable pour le quota inclus.');
+    }
+    const imported = importedPrefix(project.order, options.completed ?? []);
+    const manual = project.order.find((phase) => !imported.includes(phase.id) && (phase.humanValidation || phase.checks.length === 0));
+    if (manual) {
+      throw new DevPilotError('configuration', `La phase « ${manual.id} » exige une validation manuelle. Pour le mode autonome, définissez des contrôles automatiques pour les phases restantes.`);
+    }
+    if (requestedGit.destination?.kind === 'create' || requestedGit.destination?.kind === 'unresolved') {
+      throw new DevPilotError('permission', 'Le mode autonome exige une destination de publication déjà approuvée ou un manifeste sans push automatique.');
+    }
+  }
   const { registration, git } = await prepare(project, options.completed ?? [], requestedGit, options.rememberQuota);
   const view = preview(project, registration, git.remote, options.dryRun === true);
   if (terminal && !options.json) printPreview(view);
@@ -240,6 +254,7 @@ async function gitScope(options: InitOptions, project: LoadedPlan, store: FileSt
     base: sha.parse(git.revision), writes, destination, mode: options.live ? 'live' : 'simulated',
     profile: options.live ? await getCodexHome(options.codexHome) : null,
     ...(options.live && writes.length === 0 && { automatic: true }),
+    ...(options.autonomous && { autonomous: true }),
   };
 }
 
@@ -688,6 +703,7 @@ export function registerWorkflow(cli: Command): void {
     .option('--live', 'soumettre les fichiers approuvés à Codex en lecture seule')
     .option('--codex-home <directory>', 'profil Codex dédié au pilote')
     .option('--remember-quota', 'inclure le quota ChatGPT dans la portée approuvée durablement')
+    .option('--autonomous', 'autoriser la validation sans revue manuelle lorsque le plan est automatisé')
     .option('--dry-run', 'afficher la portée et le prompt sans enregistrer').action(workflowAction('init', async (options: InitOptions) => {
       const view = await registerProject(options, true);
       if (options.json) output('init', { ok: true, ...view });

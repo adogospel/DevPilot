@@ -12,6 +12,7 @@ interface Props {
 export function ImportProject({ directory, onSaved, onCancel }: Props) {
   const [live, setLive] = useState(false);
   const [managed, setManaged] = useState(false);
+  const [rememberQuota, setRememberQuota] = useState(false);
   const [preview, setPreview] = useState<{ view: ImportPreview; scope: object }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -22,7 +23,7 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
     const value = (name: string) => String(values.get(name) ?? '').trim();
     const list = (name: string) => value(name).split(/[\r\n,]+/u).map((item) => item.trim()).filter(Boolean);
     const scope = { projectDir: value('root'), plan: value('plan'), completed: list('completed'),
-      git: live || managed, live, rememberQuota: live && values.has('quota'),
+      git: live || managed, live, rememberQuota: live && rememberQuota, autonomous: live && values.has('autonomous'),
       ...(live && value('profile') && { codexHome: value('profile') }),
       ...((live || managed) && value('remote') && { publishTo: value('remote') }),
       ...((live || managed) && value('create') && { createPrivate: value('create') }) };
@@ -63,7 +64,9 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
       {live && <>
         <label>Chemin du profil Codex dédié<input name="profile" required placeholder="C:\Users\vous\AppData\Local\DevPilot-Codex-Pilote" /></label>
         <p className="muted">Connectez d’abord ce profil avec <code>codex login</code>. Codex inspecte le projet et propose les fichiers à créer, modifier ou supprimer dans le worktree. Vous validez les changements avant les contrôles.</p>
-        <label className="choice"><input type="checkbox" name="quota" /> Autoriser le quota inclus de ChatGPT pour les futurs lancements de ce périmètre</label>
+        <label className="choice"><input type="checkbox" checked={rememberQuota} onChange={(event) => setRememberQuota(event.target.checked)} /> Autoriser le quota inclus de ChatGPT pour les futurs lancements de ce périmètre</label>
+        <label className="choice"><input type="checkbox" name="autonomous" disabled={!rememberQuota} /> Exécution autonome avec contrôles automatiques</label>
+        <p className="muted">Le mode autonome exécute les contrôles approuvés sans demander de revue manuelle. Les phases qui exigent une validation humaine demandent un autre plan de validation.</p>
       </>}
       {(live || managed) && <>
         <details><summary>Publication GitHub</summary>
@@ -83,6 +86,7 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
         <div><dt>Prochaine phase</dt><dd>{preview.view.nextPhase ?? 'Toutes validées à l’import'}</dd></div>
         <div><dt>Branche source</dt><dd>{preview.view.branch ?? '—'}</dd></div>
         <div><dt>Quota durable</dt><dd>{preview.view.allowsIncludedQuota ? 'Demandé' : 'Non demandé'}</dd></div>
+        {preview.view.git?.mode === 'live' && <div><dt>Validation</dt><dd>{preview.view.git.autonomous ? 'Contrôles automatiques sans revue manuelle' : 'Revue manuelle avant les contrôles'}</dd></div>}
         <div><dt>Publication</dt><dd>{preview.view.git?.destination ? JSON.stringify(preview.view.git.destination) : 'Désactivée'}</dd></div>
         {preview.view.git && <div><dt>Commit de base</dt><dd><code>{preview.view.git.base}</code></dd></div>}
         {preview.view.git?.profile && <div><dt>Profil Codex</dt><dd className="path">{preview.view.git.profile}</dd></div>}
