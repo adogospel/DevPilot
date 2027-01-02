@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "project": "phase-5-demo",
+  "specification": "SPECIFICATION.md",
+  "phases": [
+    {
+      "id": "contract", "title": "Contrat", "prompt": "Create the approved contract proof.", "dependsOn": [],
+      "acceptance": ["Le fichier témoin du contrat contient la valeur attendue."],
+      "checks": [{"id": "contract", "command": "node", "args": ["verify.mjs", "contract"], "timeoutSec": 15}]
+    },
+    {
+      "id": "validation", "title": "Validation", "prompt": "Create the approved validation proof.", "dependsOn": ["contract"],
+      "acceptance": ["Les fichiers témoins du contrat et de la validation sont corrects."],
+      "checks": [{"id": "validation", "command": "node", "args": ["verify.mjs", "contract", "validation"], "timeoutSec": 15}]
+    },
+    {
+      "id": "delivery", "title": "Livraison", "prompt": "Create the approved delivery proof.", "dependsOn": ["validation"],
+      "acceptance": ["Les trois fichiers témoins sont corrects."],
+      "checks": [{"id": "delivery", "command": "node", "args": ["verify.mjs", "contract", "validation", "delivery"], "timeoutSec": 15}]
+    }
+  ],
+  "policy": {
+    "maxRepairAttempts": 3, "maxTurnsPerPhase": 8, "maxTurnDurationMinutes": 1, "maxRunDurationHours": 1,
+    "reserveQuotaPercent": 10, "autoCommit": true, "autoPush": true, "autoCreateRepo": false, "newRepoVisibility": "private"
+  }
+}

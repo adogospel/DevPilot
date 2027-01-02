@@ -1,14 +1,16 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { relative } from 'node:path';
 import type { Command } from 'commander';
 import { AppServerAdapter } from '../../codex-adapter/src/app-server.js';
 import type { Phase } from '../../core/src/contracts.js';
 import { makeRun, runSequence } from '../../core/src/orchestration/sequence.js';
 import type { RunSnapshot } from '../../core/src/orchestration/sequence.js';
 import { makeRuntime } from '../../core/src/orchestration/runner.js';
-import { buildPrompt, importedPrefix, loadPlan, within } from '../../core/src/planning/plan.js';
+import { buildPrompt, importedPrefix, loadPlan, localPath, within } from '../../core/src/planning/plan.js';
 import type { LoadedPlan } from '../../core/src/planning/plan.js';
 import { approvalDigest, FileState } from '../../core/src/state/file-state.js';
 import type { Registration } from '../../core/src/state/file-state.js';
@@ -19,7 +21,14 @@ import { validationRevision, workspaceRevision } from '../../core/src/validation
 import { DevPilotError, safeError } from '../../shared/src/errors.js';
 import { safeChildEnv } from '../../shared/src/process-env.js';
 import { redactText } from '../../shared/src/redact.js';
-import { findExecutable } from './environment.js';
+import { assertDedicatedHome, codexVersionPattern, findCodex, findExecutable, getCodexHome,
+  probeVersion, realServer, supportedCodex } from './environment.js';
+import { githubDestination, repoSlug, sha, writeScope } from '../../core/src/publication/policy.js';
+import type { Destination, GitPolicy } from '../../core/src/publication/policy.js';
+import { PublicationGit } from '../../core/src/publication/git.js';
+import { ManagedWorktree } from '../../core/src/publication/managed.js';
+import { applyProposal, modelContext, proposalSchema } from '../../core/src/publication/proposals.js';
+import { newDecision } from '../../core/src/publication/decisions.js';
 
 interface Options {
   json?: boolean;
@@ -31,6 +40,13 @@ interface InitOptions extends Options {
   plan: string;
   completed?: string[];
   approve?: true | string;
+  git?: boolean;
+  live?: boolean;
+  codexHome?: string;
+  write?: string[];
+  publishTo?: string;
+  localRemote?: string;
+  createPrivate?: string;
 }
 
 interface TargetOptions extends Options {
@@ -41,6 +57,7 @@ interface StartOptions extends TargetOptions {
   interactive?: boolean;
   scenario?: string;
   detach?: boolean;
+  allowQuota?: boolean;
 }
 
 function output(command: string, data: object): void {
@@ -76,7 +93,7 @@ async function confirm(text: string, signal?: AbortSignal): Promise<boolean> {
   }
 }
 
-async function prepare(project: LoadedPlan, imported: string[]) {
+async function prepare(project: LoadedPlan, imported: string[], gitPolicy?: GitPolicy) {
   const [bindings, git, validationSeal] = await Promise.all([
     resolveChecks(project, findExecutable), inspectGit(project.root, findExecutable),
     validationRevision(project, new AbortController().signal),
@@ -84,7 +101,7 @@ async function prepare(project: LoadedPlan, imported: string[]) {
   const registration: Registration = {
     version: 1, project: project.plan.project, root: project.root, manifest: project.manifest,
     digest: project.digest, approvedAt: new Date().toISOString(), branch: git.branch, remoteHash: git.remoteHash,
-    bindings, validationSeal, imported: importedPrefix(project.order, imported),
+    bindings, validationSeal, imported: importedPrefix(project.order, imported), ...(gitPolicy && { git: gitPolicy }),
   };
   return { registration, git };
 }
@@ -95,7 +112,8 @@ function preview(project: LoadedPlan, registration: Registration, remote: string
     project: project.plan.project, directory: project.root, branch: registration.branch, remote,
     digest: approvalDigest(registration), planHash: project.digest,
     validationSeal: registration.validationSeal ?? null,
-    mode: 'simulated', publication: 'disabled', checkNetwork: 'user-process-policy',
+    mode: registration.git?.mode ?? 'simulated', publication: registration.git?.destination ?? 'disabled',
+    git: registration.git ?? null, checkNetwork: 'user-process-policy',
     limits: { turnMinutes: project.plan.policy.maxTurnDurationMinutes, runHours: project.plan.policy.maxRunDurationHours },
     imported: registration.imported,
     order: project.order.map(({ id, title, acceptance, dependsOn, checks, humanValidation }) => ({
@@ -115,7 +133,9 @@ function preview(project: LoadedPlan, registration: Registration, remote: string
 function printPreview(plan: ReturnType<typeof preview>): void {
   console.log(plan.project + ' | ' + plan.directory);
   console.log('Empreinte ' + plan.digest + ' | branche ' + (plan.branch ?? 'sans Git') + ' | distant ' + (plan.remote ?? 'aucun'));
-  console.log('Mode simulé | publication désactivée | limites ' + plan.limits.turnMinutes + ' min par tour, ' + plan.limits.runHours + ' h par run');
+  console.log('Mode ' + plan.mode + ' | publication ' + JSON.stringify(plan.publication) + ' | limites ' +
+    plan.limits.turnMinutes + ' min par tour, ' + plan.limits.runHours + ' h par run');
+  if (plan.git) console.log('Base ' + plan.git.base + ' | fichiers modifiables ' + JSON.stringify(plan.git.writes));
   console.log('Les contrôles locaux utilisent les droits et l’accès réseau du processus utilisateur.');
   for (const phase of plan.order) {
     console.log(phase.id + ' ' + phase.title + (plan.imported.includes(phase.id) ? ' (validée à l’import)' : ''));
@@ -136,7 +156,11 @@ async function init(options: InitOptions): Promise<void> {
   const store = await FileState.open();
   const project = await loadPlan(options.projectDir, options.plan);
   store.assertOutsideProject(project.root);
-  const { registration, git } = await prepare(project, options.completed ?? []);
+  const requestedGit = options.git ? await gitScope(options, project, store) : undefined;
+  if (!requestedGit && (options.live || options.codexHome || options.write || options.publishTo || options.localRemote || options.createPrivate)) {
+    throw new DevPilotError('configuration', 'The requested write, Codex or publication options require --git.');
+  }
+  const { registration, git } = await prepare(project, options.completed ?? [], requestedGit);
   const view = preview(project, registration, git.remote, options.dryRun === true);
   if (!options.json) printPreview(view);
   if (options.dryRun) {
@@ -152,14 +176,64 @@ async function init(options: InitOptions): Promise<void> {
   const release = await store.acquire();
   try {
     const fresh = await loadPlan(project.root, project.manifest);
-    const checked = await prepare(fresh, registration.imported);
+    const checked = await prepare(fresh, registration.imported, requestedGit);
     assertApproved(registration, fresh, checked.registration);
+    if (requestedGit && checked.git.revision !== requestedGit.base) {
+      throw new DevPilotError('permission', 'The approved base changed while registering the project.');
+    }
     await store.saveRegistration(registration);
   } finally {
     await release();
   }
   if (options.json) output('init', { ok: true, approved: true, ...view });
   else console.log('Autorisation locale enregistrée.');
+}
+
+async function gitScope(options: InitOptions, project: LoadedPlan, store: FileState): Promise<GitPolicy> {
+  const git = await inspectGit(project.root, findExecutable);
+  if (!git.branch || !git.revision) throw new DevPilotError('configuration', 'Commit a Git base before approving managed worktrees.');
+  const writes = [...new Set((options.write ?? []).map(writeScope))].sort();
+  const protectedPaths = [localPath(project.root, project.manifest), project.specPath];
+  if (writes.some((file) => protectedPaths.some((path) => relative(path, localPath(project.root, file)) === ''))) {
+    throw new DevPilotError('permission', 'The approved plan and specification are outside the write scope.');
+  }
+  if (process.platform === 'win32' && new Set(writes.map((path) => path.toLowerCase())).size !== writes.length) {
+    throw new DevPilotError('permission', 'The approved write list contains case-insensitive duplicates.');
+  }
+  if (options.live && (!options.codexHome || !writes.length)) {
+    throw new DevPilotError('permission', 'A live pilot requires a dedicated --codex-home and an explicit --write file list.');
+  }
+  if (!options.live && options.codexHome) throw new DevPilotError('configuration', 'A dedicated Codex home belongs to a live pilot.');
+  const selected = [options.publishTo, options.createPrivate, options.localRemote].filter(Boolean).length;
+  if (selected > 1 || (selected && !project.plan.policy.autoPush) ||
+      (project.plan.policy.autoPush && !project.plan.policy.autoCommit)) {
+    throw new DevPilotError('permission', 'Publication needs autoCommit, autoPush and at most one explicit destination.');
+  }
+  if (options.createPrivate && !project.plan.policy.autoCreateRepo) {
+    throw new DevPilotError('permission', 'Private creation requires autoCreateRepo in the approved plan.');
+  }
+  let destination: Destination | null = null;
+  if (project.plan.policy.autoPush) {
+    if (options.publishTo) destination = githubDestination(options.publishTo);
+    else if (options.createPrivate) destination = { kind: 'create', slug: repoSlug.parse(options.createPrivate).toLowerCase() };
+    else if (options.localRemote) {
+      const path = await realpath(options.localRemote);
+      if (within(project.root, path) || within(path, project.root) || within(store.root, path) || within(path, store.root)) {
+        throw new DevPilotError('permission', 'A local publication target must be separate from the project and DevPilot state.');
+      }
+      destination = { kind: 'local', path };
+    } else {
+      const executable = await findExecutable('git');
+      if (!executable) throw new DevPilotError('configuration', 'Git is required.');
+      const origin = await new PublicationGit(executable, store.root).origin(project.root);
+      try { destination = origin ? githubDestination(origin) : { kind: 'unresolved' }; }
+      catch { destination = { kind: 'unresolved' }; }
+    }
+  }
+  return {
+    base: sha.parse(git.revision), writes, destination, mode: options.live ? 'live' : 'simulated',
+    profile: options.live ? await getCodexHome(options.codexHome) : null,
+  };
 }
 
 function assertApproved(approved: Registration, project: LoadedPlan, current: Registration): void {
@@ -173,7 +247,7 @@ async function resolveApproved(store: FileState, id: string) {
   const approved = await store.readRegistration(id);
   const project = await loadPlan(approved.root, approved.manifest);
   store.assertOutsideProject(project.root);
-  const { registration, git } = await prepare(project, approved.imported);
+  const { registration, git } = await prepare(project, approved.imported, approved.git);
   assertApproved(approved, project, registration);
   return { approved, git, project };
 }
@@ -185,8 +259,8 @@ async function showPlan(options: TargetOptions): Promise<void> {
   else printPreview(view);
 }
 
-const runningStates = new Set(['running', 'recovering', 'waitingQuota', 'paused']);
-const simulatorScenarios = ['success', 'quota', 'unknown-quota', 'offline-once', 'auth-once', 'disconnect-once', 'slow'];
+const runningStates = new Set(['running', 'recovering', 'waitingQuota', 'waitingApproval', 'paused']);
+const simulatorScenarios = ['success', 'quota', 'unknown-quota', 'offline-once', 'auth-once', 'disconnect-once', 'slow', 'mvp'];
 
 async function launchSupervisor(options: StartOptions, command: 'start' | 'resume'): Promise<void> {
   if (options.interactive) throw new DevPilotError('configuration', 'A detached supervisor cannot ask interactive questions.');
@@ -198,6 +272,7 @@ async function launchSupervisor(options: StartOptions, command: 'start' | 'resum
   const cliEntry = fileURLToPath(new URL('./main.js', import.meta.url));
   const args = [cliEntry, command, '--project', options.project, '--json'];
   if (options.scenario && command === 'start') args.push('--scenario', options.scenario);
+  if (options.allowQuota) args.push('--allow-quota');
   const child = spawn(process.execPath, args, { detached: true, windowsHide: true, shell: false, stdio: 'ignore',
     env: { ...safeChildEnv(), ...(process.env.XDG_STATE_HOME && { XDG_STATE_HOME: process.env.XDG_STATE_HOME }) } });
   await new Promise<void>((resolve, reject) => {
@@ -217,6 +292,9 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
     if (options.json) output('start', { ok: true, dryRun: true, ...view });
     else printPreview(view);
     return;
+  }
+  if (initial.approved.git?.mode === 'live' && !options.allowQuota) {
+    throw new DevPilotError('permission', 'Explicitly allow included ChatGPT quota to run this live pilot.');
   }
   if (options.detach) {
     await launchSupervisor(options, resuming ? 'resume' : 'start');
@@ -239,7 +317,8 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
     const { approved, project } = await resolveApproved(store, options.project);
     const previous = await store.readRun(options.project);
     if (resuming) {
-      if (!previous?.runtime || (!runningStates.has(previous.status) && !previous.runtime.pending) || previous.status === 'stopped') {
+      if (!previous?.runtime || (!runningStates.has(previous.status) && !previous.runtime.pending &&
+          !previous.phases.some(({ status }) => status === 'readyToPush')) || previous.status === 'stopped') {
         throw new DevPilotError('configuration', 'There is no resumable run. A manually stopped run requires a new start.');
       }
       if (previous.runtime.scopeHash !== approvalDigest(approved)) {
@@ -247,7 +326,8 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
       }
       await store.clearPause(previous.id);
     } else {
-      if (previous && (runningStates.has(previous.status) || previous.runtime?.pending)) {
+      if (previous && previous.status !== 'stopped' && (runningStates.has(previous.status) || previous.runtime?.pending ||
+          previous.phases.some(({ status }) => status === 'readyToPush'))) {
         throw new DevPilotError('busy', 'Use resume to reconcile the existing run before starting another.');
       }
       const git = await inspectGit(project.root, findExecutable, 'clean', abort.signal);
@@ -255,17 +335,64 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
         throw new DevPilotError('permission', 'The initial Git worktree is dirty or no longer matches its approved scope.');
       }
     }
+    let cwd = project.root;
+    const specSeal = (text: string) => createHash('sha256').update(text).digest('hex');
     const verify = async (signal: AbortSignal) => {
       if (signal.aborted) throw new DevPilotError('permission', 'The run is stopping.');
       const current = await resolveApproved(store, options.project);
       assertApproved(approved, current.project, current.approved);
+      if (cwd !== project.root) {
+        const copy = await loadPlan(cwd, project.manifest);
+        if (JSON.stringify(copy.plan) !== JSON.stringify(project.plan) ||
+            specSeal(copy.specification) !== run.git?.specificationSeal ||
+            await validationRevision(copy, signal) !== run.git?.validationSeal ||
+            JSON.stringify(await resolveChecks(copy, findExecutable)) !== JSON.stringify(approved.bindings)) {
+          throw new DevPilotError('permission', 'The managed worktree validation material changed.');
+        }
+      }
     };
     const simulate = fileURLToPath(new URL('../../codex-adapter/src/simulator.js', import.meta.url));
     const run = resuming && previous ? previous : makeRun(project, approved.imported);
     const scenario = run.runtime?.scenario ?? options.scenario ?? 'success';
     if (!simulatorScenarios.includes(scenario)) throw new DevPilotError('configuration', 'Unknown simulator scenario.');
     run.runtime ??= makeRuntime(approvalDigest(approved), scenario);
-    if (!options.json) console.log((resuming ? 'Reprise' : 'Démarrage') + ' du run simulé ' + run.id);
+    let managed: ManagedWorktree | undefined;
+    if (approved.git) {
+      const executable = await findExecutable('git');
+      if (!executable) throw new DevPilotError('configuration', 'Git is required.');
+      managed = new ManagedWorktree(store, approved, run, project, executable, await findExecutable('gh'));
+      cwd = await managed.open(resuming);
+      if (!run.git?.validationSeal) {
+        const copy = await loadPlan(cwd, project.manifest);
+        if (!run.git || JSON.stringify(copy.plan) !== JSON.stringify(project.plan) ||
+            copy.specification.replace(/\r\n/gu, '\n') !== project.specification.replace(/\r\n/gu, '\n')) {
+          throw new DevPilotError('permission', 'The base checkout does not contain the approved plan and specification.');
+        }
+        run.git.validationSeal = await validationRevision(copy, abort.signal);
+        run.git.specificationSeal = specSeal(copy.specification);
+        await store.saveRun(run);
+      }
+    }
+    if (scenario === 'mvp' && (!approved.git || approved.git.mode !== 'simulated' || project.plan.project !== 'phase-5-demo')) {
+      throw new DevPilotError('permission', 'The MVP scenario is reserved for the approved disposable example.');
+    }
+    let live: ReturnType<typeof realServer> | undefined;
+    if (approved.git?.mode === 'live') {
+      if (scenario !== 'success' || !approved.git.profile || process.platform !== 'win32') {
+        throw new DevPilotError('unsupported', 'This pilot requires Windows, the approved profile and the default scenario.');
+      }
+      const profile = await getCodexHome(approved.git.profile);
+      if (profile !== approved.git.profile || within(cwd, profile) || within(project.root, profile) || within(store.root, profile)) {
+        throw new DevPilotError('permission', 'The Codex profile must remain separate from project and workflow data.');
+      }
+      await assertDedicatedHome(profile);
+      const executable = await findCodex();
+      if (await probeVersion(executable, cwd, codexVersionPattern) !== supportedCodex) {
+        throw new DevPilotError('unsupported', 'The live pilot requires the verified Codex CLI version.');
+      }
+      live = realServer(executable, cwd, profile, true);
+    }
+    if (!options.json) console.log((resuming ? 'Reprise' : 'Démarrage') + ' du run ' + run.mode + ' ' + run.id);
     const preexistingStop = await store.control(run.id) === 'stop';
     monitor = setInterval(() => {
       if (ticking) return;
@@ -280,10 +407,14 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
       project, run, verify, signal: abort.signal, save: (next) => store.saveRun(next),
       control: () => store.control(run.id), reconcile: resuming, autoRecover: scenario !== 'disconnect-once',
       repairEnabled: approved.validationSeal !== undefined,
+      providerDenied: async (phase) => {
+        const denied = newDecision(run.id, run.project, 'providerDenied', phase.id + ' | turn ' + (phase.attempts ?? 0));
+        await store.ensureDecision({ ...denied, status: 'denied', decidedAt: new Date().toISOString() });
+      },
       ...(scenario !== 'success' && { pollMs: 500 }),
       revision: async (signal) => {
-        const git = await inspectGit(project.root, findExecutable, 'scope', signal);
-        return (git.revision ?? '-') + ':' + await workspaceRevision(project.root, signal, undefined, !approved.validationSeal);
+        const git = await inspectGit(cwd, findExecutable, 'scope', signal);
+        return (managed ? 'worktree' : git.revision ?? '-') + ':' + await workspaceRevision(cwd, signal, undefined, !approved.validationSeal);
       },
       notify: (status, snapshot) => {
         if (!options.json && status === 'waitingQuota') {
@@ -292,20 +423,37 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
         }
       },
       connect: () => {
-        const adapter = new AppServerAdapter({ command: process.execPath, args: [simulate, scenario, run.id, store.simulatorFile(run.id)],
-          cwd: project.root, env: safeChildEnv() });
+        const adapter = live ? new AppServerAdapter(live, { outputSchema: proposalSchema }) :
+          new AppServerAdapter({ command: process.execPath, args: [simulate, scenario, run.id, store.simulatorFile(run.id)],
+            cwd, env: safeChildEnv() });
         return { adapter, hasExited: () => adapter.hasExited };
       },
       check: async (phase, check, signal) => {
         await verify(signal);
         const binding = approved.bindings[phase.id]?.[check.id];
         if (!binding) throw new DevPilotError('permission', 'The validation command was not approved.');
-        const git = await inspectGit(project.root, findExecutable, 'evidence', signal);
-        if (git.branch !== approved.branch || git.remoteHash !== approved.remoteHash) {
+        const git = await inspectGit(cwd, findExecutable, 'evidence', signal);
+        if (git.branch !== (run.git?.branch ?? approved.branch) || git.remoteHash !== approved.remoteHash) {
           throw new DevPilotError('permission', 'The Git validation scope changed.');
         }
-        return runCheck(check, binding, project.root, git.revision, signal);
+        return runCheck(check, binding, cwd, git.revision, signal);
       },
+      ...(managed && {
+        review: (phase: Parameters<ManagedWorktree['review']>[0], signal: AbortSignal) => managed.review(phase, signal),
+        finalize: async (phase: Parameters<ManagedWorktree['finalize']>[0], save: () => Promise<void>, signal: AbortSignal) => {
+          await verify(signal);
+          return managed.finalize(phase, save, signal);
+        },
+      }),
+      ...(live && approved.git && {
+        preparePrompt: async (_phase: Phase, prompt: string) => modelContext(cwd, approved.git!.writes, prompt),
+        materialize: async (_phase: { id: string }, result: { proposal?: string }) =>
+          applyProposal(cwd, approved.git!.writes, result.proposal),
+      }),
+      ...(scenario === 'mvp' && approved.git && {
+        materialize: async (phase: { id: string }) => applyProposal(cwd, approved.git!.writes,
+          JSON.stringify({ files: [{ path: 'proof/' + phase.id + '.txt', content: 'verified ' + phase.id + '\n' }] })),
+      }),
       ...(options.interactive && {
         approve: (phase: Phase, signal: AbortSignal) => confirm(
           'Confirmer les critères de ' + phase.id + ' ?\n' + phase.acceptance.map(redactText).join('\n'), signal),
@@ -328,6 +476,7 @@ function printRun(run: RunSnapshot): void {
   console.log(run.project + ' | ' + run.id + ' | ' + run.mode + ' | ' + run.status);
   for (const phase of run.phases) console.log(phase.id + ' ' + phase.status + ' (' + phase.validation + ')');
   if (run.problem) console.error(run.problem.message);
+  if (run.git) console.log('Worktree ' + run.git.path + ' | branche ' + run.git.branch + ' | publication ' + run.publication);
   if (run.runtime?.quota) console.log('Quota ' + JSON.stringify(run.runtime.quota));
   if (run.runtime?.nextCheckAt) console.log('Prochain contrôle ' + new Date(run.runtime.nextCheckAt).toLocaleString());
 }
@@ -361,23 +510,30 @@ async function report(options: TargetOptions): Promise<void> {
   await store.readRegistration(options.project);
   const run = await store.readRun(options.project);
   if (!run) throw new DevPilotError('configuration', 'No run has been recorded for this project.');
+  const decisions = (await store.decisions(options.project)).filter(({ runId }) => runId === run.id);
   if (options.json) {
-    output('report', { ok: true, run });
+    output('report', { ok: true, run, decisions });
     return;
   }
   const lines = [
     '# Rapport DevPilot — ' + run.project, '',
-    'Run ' + run.id + ' en mode simulé', '',
+    'Run ' + run.id + ' en mode ' + run.mode, '',
     '- État du run **' + run.status + '**',
     '- Démarrage ' + run.startedAt,
     '- Fin ' + (run.finishedAt ?? 'en cours'),
-    '- Publication désactivée',
+    '- Publication ' + run.publication,
   ];
+  if (run.git) lines.push('- Worktree ' + markdown(run.git.path), '- Branche ' + run.git.branch);
   if (run.thread) lines.push('- Session ' + run.thread.sessionId);
   for (const phase of run.phases) {
     lines.push('', '## ' + phase.id + ' — ' + markdown(phase.title), '',
       '- État **' + phase.status + '**, validation **' + phase.validation + '**');
     if (phase.turn) lines.push('- Tour ' + phase.turn.turnId + ' — ' + phase.turn.status);
+    if (phase.git) {
+      lines.push('- Publication ' + phase.git.status);
+      if (phase.git.files.length) lines.push('- Fichiers ' + markdown(phase.git.files.join(', ')));
+      if (phase.git.target) lines.push('- Commit ' + (phase.git.link ? '[' + phase.git.target + '](' + phase.git.link + ')' : phase.git.target));
+    }
     if (phase.repair) lines.push('- Réparations comptabilisées ' + phase.repair.attempts);
     const rounds = [...(phase.repair?.rounds ?? []), { attempt: phase.repair?.attempts ?? 0, checks: phase.checks }];
     for (const round of rounds) {
@@ -394,6 +550,10 @@ async function report(options: TargetOptions): Promise<void> {
       }
     }
   }
+  if (decisions.length) {
+    lines.push('', '## Approbations', '');
+    for (const item of decisions) lines.push('- ' + item.id + ' | ' + item.action + ' | ' + item.status);
+  }
   if (run.problem) lines.push('', 'Blocage ou erreur — ' + markdown(run.problem.message));
   console.log(lines.join('\n'));
 }
@@ -406,21 +566,47 @@ export function registerWorkflow(cli: Command): void {
     .option('--plan <file>', 'manifeste JSON relatif à la racine', 'devpilot.plan.json')
     .option('--completed <ids...>', 'préfixe de phases déjà validées par l’utilisateur')
     .option('--approve [digest]', 'approuver explicitement, avec empreinte facultative')
+    .option('--git', 'isoler le run dans un worktree Git')
+    .option('--write <files...>', 'fichiers exacts dont la modification est autorisée')
+    .option('--publish-to <url>', 'dépôt GitHub existant explicitement choisi')
+    .option('--create-private <owner/repo>', 'demander la création privée lors de la publication')
+    .option('--local-remote <directory>', 'dépôt bare local pour un essai sans GitHub')
+    .option('--live', 'soumettre les fichiers approuvés à Codex en lecture seule')
+    .option('--codex-home <directory>', 'profil Codex dédié au pilote')
     .option('--dry-run', 'afficher la portée et le prompt sans enregistrer').action(workflowAction('init', init));
   target(cli.command('plan').description('afficher et revalider le plan approuvé'))
     .option('--dry-run', 'afficher la prochaine phase et son prompt').action(workflowAction('plan', showPlan));
   target(cli.command('start').description('exécuter un run simulé et ses contrôles approuvés'))
     .option('--dry-run', 'afficher les actions sans exécuter').option('--interactive', 'autoriser les confirmations humaines')
     .option('--detach', 'lancer un superviseur indépendant du terminal')
+    .option('--allow-quota', 'autoriser explicitement la consommation du quota inclus de ChatGPT')
     .option('--scenario <name>', 'scénario du simulateur').action(workflowAction('start', (options: StartOptions) => start(options)));
   target(cli.command('pause').description('demander une pause au prochain checkpoint'))
     .action(workflowAction('pause', (options: TargetOptions) => requestControl(options, 'pause')));
   target(cli.command('resume').description('réconcilier et reprendre le dernier run'))
     .option('--interactive', 'autoriser les confirmations humaines')
     .option('--detach', 'lancer un superviseur indépendant du terminal')
+    .option('--allow-quota', 'autoriser explicitement la consommation du quota inclus de ChatGPT')
     .action(workflowAction('resume', (options: StartOptions) => start(options, true)));
   target(cli.command('stop').description('demander l’arrêt du dernier run'))
     .action(workflowAction('stop', (options: TargetOptions) => requestControl(options, 'stop')));
   target(cli.command('status').description('afficher le dernier état du projet')).action(workflowAction('status', status));
+  target(cli.command('approvals').description('lister les décisions liées aux runs d’un projet'))
+    .action(workflowAction('approvals', async (options: TargetOptions) => {
+      const store = await FileState.open();
+      const decisions = await store.decisions(options.project);
+      if (options.json) output('approvals', { ok: true, decisions });
+      else for (const item of decisions) console.log(item.id + ' | ' + item.status + ' | ' + item.action + ' | ' + item.scope);
+    }));
+  for (const action of ['approve', 'deny'] as const) {
+    const command = json(cli.command(action).description('enregistrer une décision ciblée')).argument('<id>', 'identifiant exact de la demande');
+    if (action === 'approve') command.option('--remote <url>', 'dépôt GitHub à autoriser pour une destination inconnue');
+    command.action((id: string, options: Options & { remote?: string }) =>
+      workflowAction(action, async () => {
+        const decision = await (await FileState.open()).decide(id, action === 'approve', options.remote ? githubDestination(options.remote) : null);
+        if (options.json) output(action, { ok: true, decision });
+        else console.log(decision.id + ' | ' + decision.status);
+      })(options));
+  }
   target(cli.command('report').description('afficher le rapport du dernier run')).action(workflowAction('report', report));
 }
