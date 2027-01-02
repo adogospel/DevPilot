@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { expect, test } from '@playwright/test';
@@ -38,7 +38,7 @@ async function harness() {
   const data = join(temp, 'state');
   const env = { ...process.env, LOCALAPPDATA: data, XDG_STATE_HOME: data };
   const server = spawn(process.execPath, [cliEntry, 'dashboard', '--no-open', '--json'], {
-    cwd: temp, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    cwd: dirname(cliEntry), env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
   });
   const lines = createInterface({ input: server.stdout });
   const [line] = await once(lines, 'line') as [string];
@@ -114,6 +114,8 @@ test('imports and approves an existing phase, starts from the project, reviews, 
     await page.getByRole('combobox', { name: 'Apparence', exact: true }).selectOption('light');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await expect.poll(() => local.store.activeProject()).toBeNull();
+    await expect.poll(() => local.store.queue()).toEqual([]);
     await local.disconnect();
     await expect(page.getByText(/Connexion interrompue/)).toBeVisible();
   } finally { await local.close(); }

@@ -9,6 +9,7 @@ import type { RateLimits, TurnResult } from '../../packages/core/src/contracts.j
 import type { CodexAdapter } from '../../packages/core/src/ports.js';
 import { makeRun, runSequence } from '../../packages/core/src/orchestration/sequence.js';
 import type { RunSnapshot } from '../../packages/core/src/orchestration/sequence.js';
+import { makeRuntime } from '../../packages/core/src/orchestration/runner.js';
 import type { SequenceOptions } from '../../packages/core/src/orchestration/runner.js';
 import { loadPlan } from '../../packages/core/src/planning/plan.js';
 import { FileState } from '../../packages/core/src/state/file-state.js';
@@ -69,6 +70,26 @@ function virtualAdapter(getRateLimits: CodexAdapter['getRateLimits'], runTurn: C
 }
 
 describe('durable phase 3 workflow', () => {
+  it('offers the same run for recovery when its queue dispatcher disappeared', async () => {
+    const { project, run, store } = await harness();
+    const id = project.plan.project;
+    await store.saveRegistration({ version: 1, project: id, root: project.root, manifest: project.manifest,
+      digest: project.digest, approvedAt: new Date().toISOString(), branch: null, remoteHash: null, bindings: {}, imported: [] });
+    await store.enqueue(id, 'auto', false);
+    expect(await store.acquireQueue()).toBe(true);
+    expect(await store.claimQueue()).toMatchObject({ project_id: id, action: 'start' });
+    run.runtime = makeRuntime();
+    run.status = 'paused';
+    await store.saveRun(run);
+
+    const db = new DatabaseSync(join(store.root, 'devpilot.sqlite'));
+    try { db.exec('DELETE FROM queue_lease'); } finally { db.close(); }
+
+    expect(await store.queue()).toMatchObject([{ project_id: id, state: 'failed' }]);
+    expect(await store.enqueue(id, 'auto', false)).toMatchObject({ project_id: id, state: 'queued', action: 'resume', previous_run: run.id });
+    expect(await store.readRun(id)).toMatchObject({ id: run.id, status: 'paused' });
+  });
+
   it('waits past the short window and only resumes after the last reset', async () => {
     const fixture = await harness();
     let now = epoch;

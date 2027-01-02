@@ -42,6 +42,7 @@ Pour un projet déjà importé, `devpilot start` lancé à la racine ou dans un 
 
 - **Vue d’ensemble** affiche le projet actif, les phases validées et publiées, les demandes et les fenêtres de quota observées. Une fenêtre absente reste inconnue. L’heure du prochain contrôle peut différer de l’heure de réinitialisation annoncée par Codex.
 - **Projets** affiche la file ordonnée. Déplacez une entrée avec les flèches, mettez-la en pause ou retirez-la. DevPilot déduplique les entrées et le verrou commun limite l’exécution à un run. Une attente de quota garde ce run actif jusqu’à sa reprise ou sa mise en pause.
+- Si le superviseur est interrompu, le tableau de bord signale l’entrée. Relancez le projet pour réconcilier le dernier run avant de continuer.
 - Sur un run actif, **Mettre en pause** agit au prochain checkpoint. **Arrêter** demande l’interruption, avec confirmation. Le dashboard et la CLI lisent le même état. Fermer le navigateur ou arrêter le serveur du dashboard laisse le superviseur continuer. Pour rouvrir l’interface, lancez `devpilot dashboard`.
 - **Journaux** affiche les 200 derniers événements du run et les extraits filtrés des contrôles. **Rapports** conserve un accès aux 30 derniers runs du projet. **Paramètres** règle le thème et les notifications locales du navigateur. Celles-ci nécessitent l’autorisation du navigateur et un dashboard ouvert.
 

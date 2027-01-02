@@ -62,6 +62,13 @@ function processExists(pid: number): boolean {
   }
 }
 
+function queueWorkerAlive(db: DatabaseSync): boolean {
+  const lease = db.prepare('SELECT pid FROM queue_lease WHERE slot=1').get();
+  return !!lease && processExists(Number(lease.pid));
+}
+
+const interruptedDispatch = 'Superviseur interrompu. Vérifiez le dernier run puis relancez.';
+
 function userStatePath(): string {
   if (process.platform === 'win32') {
     return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'DevPilot');
@@ -265,7 +272,9 @@ export class FileState {
   async queue(): Promise<QueueEntry[]> {
     return await this.query((db) => {
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_queue'").get()) return [];
-      return db.prepare('SELECT * FROM project_queue ORDER BY position').all().map((row) => queueRow.parse(row));
+      const workerAlive = queueWorkerAlive(db);
+      return db.prepare('SELECT * FROM project_queue ORDER BY position').all().map((row) =>
+        queueRow.parse(row.state === 'dispatching' && !workerAlive ? { ...row, state: 'failed', problem: interruptedDispatch } : row));
     }) ?? [];
   }
 
@@ -274,7 +283,9 @@ export class FileState {
       const run = this.latest(db, project);
       if (expectedRun && run?.id !== expectedRun) throw new DevPilotError('busy', 'Ce run n’est plus le run courant.');
       const current = db.prepare('SELECT * FROM project_queue WHERE project_id=?').get(project);
-      if (current && current.state !== 'failed') return queueRow.parse(current);
+      if (current && current.state !== 'failed' && (current.state !== 'dispatching' || queueWorkerAlive(db))) {
+        return queueRow.parse(current);
+      }
       const lease = db.prepare('SELECT pid,project_id FROM leases WHERE slot=1').get();
       if (lease?.project_id === project && processExists(Number(lease.pid))) {
         throw new DevPilotError('busy', 'Un run de ce projet est déjà actif.');
@@ -305,7 +316,7 @@ export class FileState {
   async changeQueue(project: string, action: 'pause' | 'resume' | 'remove' | 'up' | 'down'): Promise<boolean> {
     return this.write((db) => transaction(db, () => {
       const value = db.prepare('SELECT * FROM project_queue WHERE project_id=?').get(project);
-      if (!value || value.state === 'dispatching') return false;
+      if (!value || (value.state === 'dispatching' && (action !== 'remove' || queueWorkerAlive(db)))) return false;
       const entry = queueRow.parse(value);
       if (action === 'remove') db.prepare('DELETE FROM project_queue WHERE project_id=?').run(project);
       if (action === 'pause' && entry.state === 'queued') db.prepare("UPDATE project_queue SET state='paused' WHERE project_id=?").run(project);
@@ -325,10 +336,9 @@ export class FileState {
 
   async acquireQueue(): Promise<boolean> {
     return this.write((db) => transaction(db, () => {
-      const current = db.prepare('SELECT pid FROM queue_lease WHERE slot=1').get();
-      if (current && processExists(Number(current.pid))) return false;
+      if (queueWorkerAlive(db)) return false;
       db.prepare('INSERT OR REPLACE INTO queue_lease VALUES (1,?)').run(process.pid);
-      db.prepare("UPDATE project_queue SET state='failed', problem='Superviseur interrompu. Vérifiez le dernier run puis relancez.' WHERE state='dispatching'").run();
+      db.prepare("UPDATE project_queue SET state='failed', problem=? WHERE state='dispatching'").run(interruptedDispatch);
       return true;
     }));
   }

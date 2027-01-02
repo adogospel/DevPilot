@@ -283,8 +283,9 @@ async function importDirectory(): Promise<string> {
 }
 
 export async function spawnLocal(args: string[], detached: boolean) {
-  const entry = fileURLToPath(new URL('./main.js', import.meta.url));
-  const child = spawn(process.execPath, [entry, ...args], { detached, windowsHide: true, shell: false, stdio: 'ignore',
+  const entry = new URL('./main.js', import.meta.url);
+  const child = spawn(process.execPath, [fileURLToPath(entry), ...args], { detached, windowsHide: true, shell: false, stdio: 'ignore',
+    cwd: fileURLToPath(new URL('.', entry)),
     env: { ...safeChildEnv(), ...(process.env.XDG_STATE_HOME && { XDG_STATE_HOME: process.env.XDG_STATE_HOME }) } });
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve);
@@ -335,17 +336,10 @@ async function launchSupervisor(options: StartOptions, command: 'start' | 'resum
   if (options.scenario && !simulatorScenarios.includes(options.scenario)) {
     throw new DevPilotError('configuration', 'Unknown simulator scenario.');
   }
-  const cliEntry = fileURLToPath(new URL('./main.js', import.meta.url));
-  const args = [cliEntry, command, '--project', options.project, '--json'];
+  const args = [command, '--project', options.project, '--json'];
   if (options.scenario && command === 'start') args.push('--scenario', options.scenario);
   if (options.allowQuota) args.push('--allow-quota');
-  const child = spawn(process.execPath, args, { detached: true, windowsHide: true, shell: false, stdio: 'ignore',
-    env: { ...safeChildEnv(), ...(process.env.XDG_STATE_HOME && { XDG_STATE_HOME: process.env.XDG_STATE_HOME }) } });
-  await new Promise<void>((resolve, reject) => {
-    child.once('spawn', resolve);
-    child.once('error', () => reject(new DevPilotError('transport', 'Could not launch the local supervisor.')));
-  });
-  child.unref();
+  const child = await spawnLocal(args, true);
   if (options.json) output(command, { ok: true, supervisorLaunched: true, pid: child.pid, project: options.project });
   else console.log('Superviseur lancé, PID ' + child.pid + '. Consulter status pour connaître l’état du run.');
 }
