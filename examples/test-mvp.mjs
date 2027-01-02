@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,10 @@ const target = ['--project', 'phase-5-demo'];
 
 try {
   await cp(new URL('./phase-5-demo/', import.meta.url), source, { recursive: true });
+  const manifest = join(source, 'devpilot.plan.json');
+  const plan = JSON.parse(await readFile(manifest, 'utf8'));
+  Object.assign(plan.policy, { autoCommit: true, autoPush: true, autoCreateRepo: false });
+  await writeFile(manifest, JSON.stringify(plan, null, 2) + '\n');
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'DevPilot MVP Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
