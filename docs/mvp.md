@@ -6,7 +6,9 @@ Depuis le dépôt DevPilot, avec Node.js 24.14 ou supérieur dans la série 24, 
 
 ```powershell
 npm.cmd ci --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw 'Installation npm incomplète.' }
 npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée.' }
 npm.cmd test
 node examples/test-mvp.mjs
 ```

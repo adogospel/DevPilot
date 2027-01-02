@@ -6,10 +6,14 @@ Ouvrez PowerShell dans le dépôt DevPilot. Exécutez ces étapes une fois aprè
 
 ```powershell
 npm.cmd ci --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw 'Installation incomplète. Corrigez l’erreur npm avant de relancer.' }
 npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée. Corrigez le build avant de créer le lien.' }
 npm.cmd link --ignore-scripts
 devpilot.cmd --version
 ```
+
+Si `npm ci` affiche `EBUSY` sous Windows, un processus utilise encore le dossier indiqué. Arrêtez les runs actifs depuis le tableau de bord, fermez le terminal du dashboard ou du serveur de développement concerné, puis relancez le bloc. Si le verrou persiste, recherchez le chemin indiqué dans les handles associés du Moniteur de ressources Windows. Après un `npm ci` interrompu, `tsc` peut manquer jusqu’à la fin d’une installation réussie.
 
 `devpilot` et `DevPilot Start` fonctionnent depuis un projet lorsque le dossier des exécutables npm est dans `PATH`. Si PowerShell refuse les scripts `.ps1`, utilisez `devpilot.cmd start`. Si la commande est inconnue, affichez le dossier à ajouter au `PATH` utilisateur avec `npm.cmd prefix -g`, puis ouvrez un nouveau terminal. Vous pouvez aussi ouvrir le dashboard depuis le dépôt DevPilot avec `npm.cmd run devpilot -- dashboard`.
 

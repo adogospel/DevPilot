@@ -8,7 +8,9 @@ Utiliser Node.js 24 LTS à partir de 24.14.0, npm et Git. Pour le diagnostic ré
 
 ```powershell
 npm.cmd ci --ignore-scripts --no-audit
+if ($LASTEXITCODE -ne 0) { throw 'Installation npm incomplète.' }
 npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée.' }
 npm.cmd link --ignore-scripts
 devpilot.cmd --help
 ```
