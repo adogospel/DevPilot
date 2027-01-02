@@ -58,12 +58,12 @@ input.on('line', (line) => {
     id?: number;
     method?: string;
     params?: Record<string, unknown>;
-    result?: { decision?: unknown };
+    result?: { decision?: unknown; success?: boolean; contentItems?: { text?: string }[] };
     error?: { code?: number };
   };
   const { id, method, params } = message;
   if (method === 'initialize' && state === 'cold' && params?.capabilities &&
-      (params.capabilities as { experimentalApi?: boolean }).experimentalApi === false) {
+      (params.capabilities as { experimentalApi?: boolean }).experimentalApi === (scenario === 'discovery')) {
     state = 'initializing';
     const platformOs = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
     send({ id, result: { userAgent: 'devpilot-simulator', platformOs } });
@@ -76,6 +76,20 @@ input.on('line', (line) => {
   }
   if (state !== 'ready' || method === 'initialize') {
     send({ id, error: { code: -32600, message: 'Invalid simulator handshake.' } });
+    return;
+  }
+  if (scenario === 'discovery' && id === 903) {
+    if (message.result?.success !== false) send(finish('failed', threadId, turns, 'badRequest'));
+    else send({ id: 904, method: 'item/tool/call', params: { threadId, turnId: turns, namespace: null,
+      callId: 'read-source', tool: 'devpilot_read_file', arguments: { path: 'source.txt', line: 1 } } });
+    return;
+  }
+  if (scenario === 'discovery' && id === 904) {
+    const valid = message.result?.success && message.result.contentItems?.[0]?.text?.includes('initial');
+    if (valid) send({ method: 'item/completed', params: { threadId, turnId: turns, item: { type: 'agentMessage', phase: 'final_answer',
+      text: JSON.stringify({ files: [{ path: 'source.txt', content: 'updated' }, { path: 'added.txt', content: 'created' },
+        { path: 'obsolete.txt', content: null }] }) } } });
+    send(finish(valid ? 'completed' : 'failed', threadId, turns, 'badRequest'));
     return;
   }
   if (id === 900 && scenario === 'approval') {
@@ -122,7 +136,8 @@ input.on('line', (line) => {
     case 'thread/start':
     case 'thread/resume':
       if (params?.sandbox !== 'read-only' || params.approvalPolicy !== 'never' ||
-          params.modelProvider !== 'openai' || (method === 'thread/resume' && params.threadId !== threadId)) {
+          params.modelProvider !== 'openai' || (method === 'thread/resume' && params.threadId !== threadId) ||
+          (scenario === 'discovery' && method === 'thread/start' && !Array.isArray(params.dynamicTools))) {
         send({ id, error: { code: -32602, message: 'Unscoped thread.' } });
         break;
       }
@@ -167,6 +182,13 @@ input.on('line', (line) => {
       if (scenario === 'early') send(finish('completed'));
       if (scenario === 'no-start-response') break;
       send(reply);
+      if (scenario === 'discovery') {
+        send({ method: 'item/started', params: { threadId, turnId: turns,
+          item: { type: 'dynamicToolCall', namespace: null, tool: 'devpilot_read_file' } } });
+        send({ id: 903, method: 'item/tool/call', params: { threadId, turnId: 'wrong-turn', namespace: null,
+          callId: 'wrong', tool: 'devpilot_read_file', arguments: { path: 'source.txt', line: 1 } } });
+        break;
+      }
       if (scenario === 'early' || scenario === 'interrupt') break;
       if (scenario === 'structured') {
         if (!params?.outputSchema) { send(finish('failed', threadId, turns, 'badRequest')); break; }

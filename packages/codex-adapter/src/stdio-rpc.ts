@@ -19,7 +19,7 @@ type Pending = {
   reject: (error: DevPilotError) => void;
 };
 
-type RequestHandler = (method: string, id: RpcId) => void;
+type RequestHandler = (method: string, id: RpcId, params: unknown) => void;
 type NotificationHandler = (method: string, params: unknown) => void;
 
 const maxLineLength = 4 * 1024 * 1024;
@@ -197,7 +197,7 @@ export class StdioRpc {
     const message = parse(rpcMessage, JSON.parse(line) as unknown, 'JSON-RPC envelope');
     if (message.method) {
       if (message.id === undefined) this.events.emit('notification', message.method, message.params);
-      else this.events.emit('request', message.method, message.id);
+      else this.events.emit('request', message.method, message.id, message.params);
       return;
     }
     if (typeof message.id !== 'number' || !this.pending.has(message.id)) {

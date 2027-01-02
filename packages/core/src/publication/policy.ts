@@ -20,6 +20,7 @@ export type Destination = z.infer<typeof destinationSchema>;
 export const gitPolicySchema = z.object({
   base: sha, writes: z.array(z.string()).max(64), destination: destinationSchema.nullable(),
   mode: z.enum(['simulated', 'live']), profile: z.string().nullable(),
+  automatic: z.literal(true).optional(),
 });
 export type GitPolicy = z.infer<typeof gitPolicySchema>;
 
@@ -56,11 +57,15 @@ export function writeScope(path: string): string {
   return file;
 }
 
-export async function scopedFile(root: string, name: string): Promise<string> {
+export async function assertScopedRoot(root: string): Promise<void> {
   const currentRoot = await realpath(root);
   if (relative(root, currentRoot) !== '' || (await lstat(root)).isSymbolicLink()) {
     throw new DevPilotError('permission', 'The authorized worktree now resolves to another directory.');
   }
+}
+
+export async function scopedFile(root: string, name: string): Promise<string> {
+  await assertScopedRoot(root);
   const file = join(root, fileScope(name));
   let path = file;
   while (relative(root, path)) {

@@ -64,7 +64,7 @@ export async function workspaceRevision(root: string, signal: AbortSignal, selec
   return hash.digest('hex');
 }
 
-export async function validationRevision(project: LoadedPlan, signal: AbortSignal): Promise<string> {
+export function validationPath(project: LoadedPlan): (path: string) => boolean {
   const explicit = new Set<string>();
   for (const phase of project.order) {
     for (const check of phase.checks) {
@@ -74,6 +74,9 @@ export async function validationRevision(project: LoadedPlan, signal: AbortSigna
       }
     }
   }
-  return workspaceRevision(project.root, signal,
-    (path) => explicit.has(path) || validationDirectory.test(path) || validationFile.test(path));
+  return (path) => explicit.has(portable(path)) || validationDirectory.test(path) || validationFile.test(path);
+}
+
+export async function validationRevision(project: LoadedPlan, signal: AbortSignal): Promise<string> {
+  return workspaceRevision(project.root, signal, validationPath(project));
 }

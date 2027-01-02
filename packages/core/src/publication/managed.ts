@@ -12,13 +12,16 @@ import type { Decision } from './decisions.js';
 import { PublicationGit } from './git.js';
 import { PrivateRepositories } from './github.js';
 import type { Destination } from './policy.js';
+import { applyProposal, automaticWriteScope, projectReader, projectTools } from './proposals.js';
 
 export class ManagedWorktree {
   private readonly git: PublicationGit;
+  private readonly automaticScope: (path: string) => boolean;
   constructor(private readonly store: FileState, private readonly registration: Registration,
     private readonly run: RunSnapshot, private readonly project: LoadedPlan,
     executable: string, private readonly gh?: string) {
     this.git = new PublicationGit(executable, join(store.root, 'disabled-hooks-' + randomUUID()));
+    this.automaticScope = automaticWriteScope(project);
   }
 
   async open(resuming: boolean): Promise<string> {
@@ -56,19 +59,38 @@ export class ManagedWorktree {
   async review(phase: PhaseState, signal: AbortSignal): Promise<void> {
     if (this.run.mode !== 'live') return;
     const data = this.run.git!;
-    const files = await this.git.changes(data.path, this.registration.git!.writes);
+    const files = await this.changes(data.path);
     await this.approve('reviewChanges', JSON.stringify({
       phase: phase.id, attempt: phase.attempts, path: data.path, files, revision: await workspaceRevision(data.path, signal),
     }));
   }
 
+  discovery() {
+    return { definitions: projectTools, read: projectReader(this.git, this.run.git!.path) };
+  }
+
+  async applyAutomatic(proposal: string | undefined, signal: AbortSignal): Promise<void> {
+    const { path, branch } = this.run.git!;
+    await this.git.verifyWorktree(this.registration.root, path, branch);
+    signal.throwIfAborted();
+    const revision = await workspaceRevision(path, signal, undefined, !this.registration.validationSeal);
+    if (this.run.runtime?.revision !== 'worktree:' + revision) {
+      throw new DevPilotError('permission', 'The worktree changed while Codex was inspecting the project.');
+    }
+    await applyProposal(path, async (name) => this.automaticScope(name) && !await this.git.ignored(path, name), proposal, signal);
+  }
+
+  private changes(root: string): Promise<string[]> {
+    const policy = this.registration.git!;
+    return this.git.changes(root, policy.automatic ? this.automaticScope : policy.writes);
+  }
+
   async finalize(phase: PhaseState, save: () => Promise<void>, signal: AbortSignal): Promise<void> {
     const data = this.run.git!;
-    const approved = this.registration.git!;
     await this.git.verifyWorktree(this.registration.root, data.path, data.branch);
     const revision = await workspaceRevision(data.path, signal);
     if (!phase.git) {
-      const files = await this.git.changes(data.path, approved.writes);
+      const files = await this.changes(data.path);
       phase.git = { previous: data.head, files, target: null, status: 'staging', link: null, revision };
       await save();
     }
@@ -83,7 +105,7 @@ export class ManagedWorktree {
       }
       const reconciled = await this.git.reconcileCommit(data.path, proof.previous, phase.id, proof.files);
       if (reconciled === proof.previous) {
-        const files = await this.git.changes(data.path, approved.writes);
+        const files = await this.changes(data.path);
         if (JSON.stringify(files) !== JSON.stringify(proof.files)) throw new DevPilotError('permission', 'The validated file list changed.');
         proof.target = await this.git.commit(data.path, phase.id, files, proof.previous);
       } else proof.target = reconciled;

@@ -16,7 +16,8 @@ export class PublicationGit {
     codes?: number[]; input?: string; limit?: number; signal?: AbortSignal; network?: 'file' | 'https';
   } = {}): Promise<{ output: Buffer; code: number }> {
     const chunks: Buffer[] = [];
-    const flags = ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + this.hooks,
+    const flags = [...(args[0] === 'check-ignore' ? [] : ['--literal-pathspecs']),
+      '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + this.hooks,
       '-c', 'credential.interactive=false', '-c', 'http.followRedirects=false', '-c', 'protocol.allow=never',
       '-c', 'protocol.' + (options.network ?? 'file') + '.allow=always'];
     const outcome = await runProcess({ file: this.executable, args: [...flags, ...args] }, {
@@ -108,13 +109,24 @@ export class PublicationGit {
     }
   }
 
-  async changes(root: string, permitted: readonly string[]): Promise<string[]> {
+  async files(root: string, signal?: AbortSignal): Promise<string[]> {
+    const raw = await this.git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { ...(signal && { signal }) });
+    return [...new Set(raw.output.toString('utf8').split('\0').filter(Boolean))].sort();
+  }
+
+  async ignored(root: string, path: string): Promise<boolean> {
+    const name = fileScope(path);
+    return (await this.git(root, ['check-ignore', '--no-index', '-z', '--stdin'], { input: name + '\0', codes: [0, 1] })).code === 0;
+  }
+
+  async changes(root: string, permitted: readonly string[] | ((path: string) => boolean)): Promise<string[]> {
     const raw = (await this.git(root, ['status', '--porcelain=v1', '-z', '--no-renames', '-uall'])).output;
     const entries = raw.toString('utf8').split('\0').filter(Boolean);
     const paths: string[] = [];
     for (const entry of entries) {
       const name = writeScope(entry.slice(3));
-      if (!permitted.includes(name) || !['??', ' M', ' D', 'M ', 'A ', 'D '].includes(entry.slice(0, 2))) {
+      const allowed = typeof permitted === 'function' ? permitted(name) : permitted.includes(name);
+      if (!allowed || !['??', ' M', ' D', 'M ', 'A ', 'D '].includes(entry.slice(0, 2))) {
         throw new DevPilotError('permission', 'Unexpected or conflicted files were found in the run worktree.');
       }
       const path = await scopedFile(root, name);

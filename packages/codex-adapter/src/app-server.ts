@@ -26,11 +26,21 @@ interface ActiveTurn {
   early: Map<string, Completion>;
   earlyItems: ItemEvent[];
   proposals: Map<string, string>;
+  started: PromiseWithResolvers<TurnRef | null>;
+  toolCalls: number;
+  toolBytes: number;
   approvalRefused: boolean;
   cancel: AbortController;
   interrupt?: Promise<void>;
   done: Promise<void>;
 }
+
+interface ProjectTools {
+  definitions: readonly { name: string; type: string; description: string; inputSchema: object }[];
+  read: (name: string, input: unknown, signal: AbortSignal) => Promise<string>;
+}
+
+const toolCall = z.object({ threadId: wire.id, turnId: wire.id, namespace: z.null(), tool: wire.id, arguments: z.unknown() });
 
 async function samePath(a: string, b: string): Promise<boolean> {
   const native = (path: string) => process.platform === 'win32' && /^\\\\\?\\[a-z]:\\/iu.test(path)
@@ -63,13 +73,15 @@ export class AppServerAdapter implements CodexAdapter {
   private loading = false;
   private closing?: Promise<void>;
   private readonly outputSchema: object | undefined;
+  private readonly projectTools: ProjectTools | undefined;
 
-  constructor(private readonly processSpec: ServerProcess, settings: { log?: Log; requestTimeoutMs?: number; outputSchema?: object } = {}) {
+  constructor(private readonly processSpec: ServerProcess, settings: { log?: Log; requestTimeoutMs?: number; outputSchema?: object; projectTools?: ProjectTools } = {}) {
     this.outputSchema = settings.outputSchema;
+    this.projectTools = settings.projectTools;
     this.log = settings.log ?? createLogger();
     this.rpc = new StdioRpc(processSpec, this.log, settings.requestTimeoutMs ?? 10_000);
     this.rpc.events.on('notification', (method, params) => this.onNotification(method, params));
-    this.rpc.events.on('request', (method, id) => this.onServerRequest(method, id));
+    this.rpc.events.on('request', (method, id, params) => this.onServerRequest(method, id, params));
     this.rpc.events.on('disconnected', (error) => {
       this.active?.reject(error);
       this.emit({ kind: 'connectionClosed' });
@@ -163,10 +175,13 @@ export class AppServerAdapter implements CodexAdapter {
     void deferred.promise.catch(() => undefined);
     const active: ActiveTurn = {
       threadId: thread.id, completion: deferred.promise, resolve: deferred.resolve, reject: deferred.reject,
-      early: new Map(), earlyItems: [], proposals: new Map(), approvalRefused: false, cancel: new AbortController(), done: Promise.resolve(),
+      early: new Map(), earlyItems: [], proposals: new Map(), started: Promise.withResolvers(), toolCalls: 0, toolBytes: 0,
+      approvalRefused: false, cancel: new AbortController(), done: Promise.resolve(),
     };
     this.active = active;
     const task = this.executeTurn(active, prompt, timeoutMs, options?.signal).finally(() => {
+      active.started.resolve(null);
+      active.cancel.abort();
       this.active = undefined;
     });
     active.done = task.then(() => undefined, () => undefined);
@@ -203,7 +218,7 @@ export class AppServerAdapter implements CodexAdapter {
   private initialize(): Promise<string> {
     this.handshake ??= this.rpc.request('initialize', {
       clientInfo: { name: 'devpilot', title: 'DevPilot', version: '0.1.0' },
-      capabilities: { experimentalApi: false, requestAttestation: false },
+      capabilities: { experimentalApi: this.projectTools !== undefined, requestAttestation: false },
     }).then((value) => {
       const result = wire.parse(wire.initialized, value, 'initialize');
       this.rpc.notify('initialized');
@@ -242,7 +257,8 @@ export class AppServerAdapter implements CodexAdapter {
       };
       const value = id
         ? await this.call('resume', 'thread/resume', wire.thread, { ...policy, threadId: id, excludeTurns: true }, true)
-        : await this.call('threads', 'thread/start', wire.thread, { ...policy, ephemeral }, true);
+        : await this.call('threads', 'thread/start', wire.thread, { ...policy, ephemeral,
+          ...(this.projectTools && { dynamicTools: this.projectTools.definitions }) }, true);
       if (!await samePath(value.cwd, policy.cwd) || value.approvalPolicy !== 'never' ||
           value.sandbox.type !== 'readOnly' || value.sandbox.networkAccess !== false ||
           value.modelProvider !== 'openai') {
@@ -290,6 +306,7 @@ export class AppServerAdapter implements CodexAdapter {
       }, true);
       const ref = Object.freeze({ threadId: active.threadId, turnId: start.turn.id });
       active.ref = ref;
+      active.started.resolve(ref);
       this.emit({ kind: 'turnStarted', turn: ref });
       for (const event of active.earlyItems) {
         if (event.turn.turnId === ref.turnId) this.emit(event);
@@ -350,8 +367,10 @@ export class AppServerAdapter implements CodexAdapter {
       const { threadId, turnId } = event.data;
       const active = this.active;
       if (active?.threadId !== threadId) return;
+      const approvedReader = event.data.item.type === 'dynamicToolCall' && event.data.item.namespace === null &&
+        this.projectTools?.definitions.some(({ name }) => name === event.data.item.tool);
       if (this.outputSchema && (!active.ref || active.ref.turnId === turnId) &&
-          !['agentMessage', 'userMessage', 'reasoning', 'plan', 'contextCompaction'].includes(event.data.item.type)) {
+          !approvedReader && !['agentMessage', 'userMessage', 'reasoning', 'plan', 'contextCompaction'].includes(event.data.item.type)) {
         active.approvalRefused = true;
         this.emit({ kind: 'approvalDenied' });
         active.cancel.abort();
@@ -383,7 +402,15 @@ export class AppServerAdapter implements CodexAdapter {
     }
   }
 
-  private onServerRequest(method: string, id: string | number): void {
+  private onServerRequest(method: string, id: string | number, params: unknown): void {
+    if (method === 'item/tool/call' && this.projectTools) {
+      const call = toolCall.safeParse(params);
+      const active = this.active;
+      if (call.success && active?.threadId === call.data.threadId && this.projectTools.definitions.some(({ name }) => name === call.data.tool)) {
+        void this.readProject(id, call.data, active, this.projectTools).catch(() => this.log('transportFailure'));
+        return;
+      }
+    }
     switch (method) {
       case 'item/commandExecution/requestApproval':
       case 'item/fileChange/requestApproval':
@@ -404,6 +431,24 @@ export class AppServerAdapter implements CodexAdapter {
     }
     if (this.active) this.active.approvalRefused = true;
     this.emit({ kind: 'approvalDenied' });
+  }
+
+  private async readProject(id: string | number, call: z.infer<typeof toolCall>, active: ActiveTurn, tools: ProjectTools): Promise<void> {
+    const answer = (success: boolean, text: string) => this.rpc.respond(id, { success, contentItems: [{ type: 'inputText', text }] });
+    if (++active.toolCalls > 60) return answer(false, 'Project inspection limit reached.');
+    const ref = await active.started.promise;
+    if (this.active !== active || ref?.turnId !== call.turnId || active.cancel.signal.aborted) {
+      return answer(false, 'The requested turn is not active.');
+    }
+    try {
+      const text = await tools.read(call.tool, call.arguments, active.cancel.signal);
+      if (this.active !== active || active.cancel.signal.aborted) return answer(false, 'The requested turn is not active.');
+      active.toolBytes += Buffer.byteLength(text);
+      if (active.toolBytes > 512_000) return answer(false, 'Project inspection size limit reached.');
+      answer(true, text);
+    } catch {
+      answer(false, 'The project path or arguments could not be read within the approved scope.');
+    }
   }
 
   private emit(event: CodexEvent): void {
