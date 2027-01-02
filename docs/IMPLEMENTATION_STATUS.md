@@ -147,3 +147,7 @@ Le [guide du tableau de bord](dashboard.md) décrit l’installation de la comma
 - `bb2f471` — `fix(demo): isolate publication settings from the sample plan`
 - `9f8ff0c` — `feat(core): persist the project queue and provider usage`
 - `b4ce314` — `feat(dashboard): launch and supervise projects locally`
+
+### Sélection automatique des fichiers du pilote
+
+L’import du projet ne demande plus de liste de fichiers. En mode réel, Codex peut parcourir l’inventaire Git et lire les fichiers texte admissibles dans le worktree avec deux outils en lecture seule. Le moteur applique ensuite une proposition structurée de créations, modifications et suppressions, avec approbation de la révision avant les contrôles. Les anciennes autorisations à liste fixe restent compatibles et un nouvel import permet de passer au périmètre automatique.

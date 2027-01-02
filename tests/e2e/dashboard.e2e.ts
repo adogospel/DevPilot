@@ -59,6 +59,31 @@ async function harness() {
   } };
 }
 
+test('imports a real Codex project without a file list', async ({ page }) => {
+  const local = await harness();
+  try {
+    const root = await projectFixture(local.temp, 'automatic', false);
+    const profile = join(local.temp, 'codex-profile');
+    await mkdir(profile);
+    for (const args of [['init', '-b', 'main'], ['add', '.'],
+      ['-c', 'user.name=DevPilot Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Initial project']]) {
+      await exec('git', args, { cwd: root, windowsHide: true });
+    }
+    await page.goto(local.url.href, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Importer un projet' }).click();
+    await page.getByLabel('Dossier du projet').fill(root);
+    await page.getByRole('radio', { name: 'Codex avec ChatGPT' }).check();
+    await page.getByLabel('Chemin du profil Codex dédié').fill(profile);
+    await expect(page.getByRole('textbox', { name: 'Fichiers texte autorisés, un par ligne' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Prévisualiser' }).click();
+    await expect(page.getByText('Codex peut consulter les fichiers texte du projet', { exact: false })).toBeVisible();
+    await page.getByRole('button', { name: 'Approuver l’import' }).click();
+    await expect(page.getByText('Projet approuvé. Vous pouvez le démarrer.')).toBeVisible();
+    expect((await local.store.readRegistration('automatic')).git).toMatchObject({ mode: 'live', automatic: true, writes: [] });
+    expect(await local.store.readRun('automatic')).toBeNull();
+  } finally { await local.close(); }
+});
+
 test('imports and approves an existing phase, starts from the project, reviews, shows logs and exports', async ({ page, request }) => {
   const local = await harness();
   try {

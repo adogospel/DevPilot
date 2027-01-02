@@ -22,7 +22,7 @@ const projectId = z.object({ id: projectIdSchema });
 const importInput = z.strictObject({
   projectDir: z.string().max(1024).refine(isAbsolute), plan: z.string().min(1).max(300),
   completed: z.array(projectIdSchema).max(100), git: z.boolean(), live: z.boolean(),
-  write: z.array(z.string().min(1).max(300)).max(100), rememberQuota: z.boolean(),
+  write: z.array(z.string().min(1).max(300)).max(100).optional(), rememberQuota: z.boolean(),
   codexHome: z.string().max(1024).refine(isAbsolute).optional(), publishTo: z.string().max(300).optional(),
   createPrivate: z.string().max(220).optional(), digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 });
@@ -104,8 +104,8 @@ export async function createDashboard(initialDirectory: string | null = null, po
         ({ id: phase, title, acceptance, dependsOn, checks, humanValidation })) ?? [] };
   });
   app.post('/api/projects/import', async (request) => {
-    const { digest, codexHome, publishTo, createPrivate, ...options } = importInput.parse(request.body);
-    return registerProject({ ...options, ...(codexHome && { codexHome }), ...(publishTo && { publishTo }),
+    const { digest, codexHome, publishTo, createPrivate, write, ...options } = importInput.parse(request.body);
+    return registerProject({ ...options, ...(write && { write }), ...(codexHome && { codexHome }), ...(publishTo && { publishTo }),
       ...(createPrivate && { createPrivate }), ...(digest ? { approve: digest } : { dryRun: true }) });
   });
   app.post('/api/projects/:id/start', async (request) => {

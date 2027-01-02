@@ -22,7 +22,7 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
     const value = (name: string) => String(values.get(name) ?? '').trim();
     const list = (name: string) => value(name).split(/[\r\n,]+/u).map((item) => item.trim()).filter(Boolean);
     const scope = { projectDir: value('root'), plan: value('plan'), completed: list('completed'),
-      git: live || managed, live, write: list('write'), rememberQuota: live && values.has('quota'),
+      git: live || managed, live, rememberQuota: live && values.has('quota'),
       ...(live && value('profile') && { codexHome: value('profile') }),
       ...((live || managed) && value('remote') && { publishTo: value('remote') }),
       ...((live || managed) && value('create') && { createPrivate: value('create') }) };
@@ -61,11 +61,10 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
       {!live && <label className="choice"><input type="checkbox" checked={managed} onChange={(event) => setManaged(event.target.checked)} /> Utiliser un worktree Git</label>}
       {live && <>
         <label>Chemin du profil Codex dédié<input name="profile" required placeholder="C:\Users\vous\AppData\Local\DevPilot-Codex-Pilote" /></label>
-        <p className="muted">Connectez d’abord ce profil avec <code>codex login</code>. Les propositions sont soumises à votre revue dans un worktree.</p>
+        <p className="muted">Connectez d’abord ce profil avec <code>codex login</code>. Codex inspecte le projet et propose les fichiers à créer, modifier ou supprimer dans le worktree. Vous validez les changements avant les contrôles.</p>
         <label className="choice"><input type="checkbox" name="quota" /> Autoriser le quota inclus de ChatGPT pour les futurs lancements de ce périmètre</label>
       </>}
       {(live || managed) && <>
-        <label>Fichiers texte autorisés, un par ligne<textarea name="write" rows={3} required={live} placeholder="src/feature.ts" /></label>
         <details><summary>Publication GitHub</summary>
           <p className="muted">La publication dépend aussi de la politique du manifeste. Choisissez au plus une destination.</p>
           <div className="fields">
@@ -88,6 +87,7 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
         {preview.view.git?.profile && <div><dt>Profil Codex</dt><dd className="path">{preview.view.git.profile}</dd></div>}
       </dl>
       {!!preview.view.git?.writes.length && <p>Fichiers autorisés <code>{preview.view.git.writes.join(', ')}</code></p>}
+      {preview.view.git?.automatic && <p>Codex peut consulter les fichiers texte du projet et choisir ses modifications. La revue s’effectue dans le worktree.</p>}
       {preview.view.order.map((phase) => <details key={phase.id} open>
         <summary>{phase.title}{preview.view.imported.includes(phase.id) && ' · validée à l’import'}</summary>
         <ul>{phase.acceptance.map((criterion) => <li key={criterion}>{criterion}</li>)}</ul>

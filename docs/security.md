@@ -14,7 +14,7 @@ Les démonstrations nominales demandent un thread éphémère. Le test d’inter
 
 ## Pilote et publication du MVP
 
-Le pilote Codex réel reçoit la spécification et le contenu des fichiers texte nommés dans la portée. L’appel est explicite et soumis au quota inclus du compte ChatGPT. Le serveur reçoit une demande de proposition JSON en lecture seule. Le client désactive les outils configurables de son profil dédié et bloque le tour si un outil est observé. Le moteur applique uniquement les remplacements validés aux chemins du worktree. Les chemins hors périmètre, liens redirigés, fichiers de configuration sensibles et définitions d’automatisation sont refusés.
+Le pilote Codex réel reçoit la spécification et peut demander les chemins Git et des extraits de fichiers texte admissibles via deux outils locaux de lecture seule. Les requêtes sont vérifiées contre le thread et le tour actifs, avec des limites de volume. Le serveur fournit une proposition JSON. Le moteur applique les créations, remplacements et suppressions au worktree. Les fichiers ignorés, liens redirigés, configurations sensibles, définitions d’automatisation et éléments de validation restent protégés. Le mode CLI à liste fixe conserve son périmètre historique. [Codex App Server](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental).
 
 La revue d’une proposition porte sur une empreinte du worktree et précède l’exécution des contrôles en mode réel. Les commandes de validation approuvées utilisent les droits locaux du compte et peuvent exécuter le code proposé. Examiner les modifications et utiliser un dossier ou un compte Windows de confiance pour un premier pilote.
 

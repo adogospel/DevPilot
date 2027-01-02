@@ -36,7 +36,7 @@ try {
 npm.cmd run devpilot -- doctor --codex-home $profil --json
 ```
 
-Le pilote envoie à Codex la spécification, le prompt de phase et le contenu des fichiers explicitement autorisés. Codex reçoit une demande de proposition JSON en lecture seule. DevPilot refuse les outils observés, les demandes d’élévation et les changements hors liste. Il applique lui-même la proposition au worktree. Utiliser des fichiers texte courts et vérifier leur contenu avant de donner accès au quota. Les appels réels sont soumis à l’usage inclus de ChatGPT et requièrent `--allow-quota` à chaque lancement manuel.
+Le pilote envoie la spécification et le prompt de phase. Par défaut, Codex utilise deux outils en lecture seule pour lister les fichiers du projet et consulter le texte admissible. Il propose ensuite les fichiers à créer, modifier ou supprimer. DevPilot applique la proposition au worktree et demande une revue avant d’exécuter les contrôles. La CLI accepte encore `--write` pour approuver une liste fixe. Les appels réels utilisent le quota inclus de ChatGPT et exigent une autorisation de quota.
 
 ## 4. Lancer, revoir et reprendre
 
@@ -46,8 +46,7 @@ Exécuter depuis le dépôt DevPilot compilé. Remplacer le dossier, l’identif
 $projet = 'C:\Projets\mon-pilote'
 $id = 'mon-pilote'
 $cli = 'dist/packages/cli/src/main.js'
-$scope = @('--project-dir', $projet, '--git', '--live', '--codex-home', $profil,
-          '--write', 'src/feature.ts')
+$scope = @('--project-dir', $projet, '--git', '--live', '--codex-home', $profil)
 $plan = node $cli init @scope --dry-run --json | ConvertFrom-Json
 $plan
 node $cli init @scope --approve $plan.digest

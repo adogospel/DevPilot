@@ -28,7 +28,7 @@ import { githubDestination, repoSlug, sha, writeScope } from '../../core/src/pub
 import type { Destination, GitPolicy } from '../../core/src/publication/policy.js';
 import { PublicationGit } from '../../core/src/publication/git.js';
 import { ManagedWorktree } from '../../core/src/publication/managed.js';
-import { applyProposal, modelContext, proposalSchema } from '../../core/src/publication/proposals.js';
+import { applyProposal, automaticPrompt, modelContext, proposalSchema } from '../../core/src/publication/proposals.js';
 import { ApprovalPending, newDecision } from '../../core/src/publication/decisions.js';
 
 interface Options {
@@ -139,7 +139,8 @@ function printPreview(plan: ReturnType<typeof preview>): void {
   console.log('Empreinte ' + plan.digest + ' | branche ' + (plan.branch ?? 'sans Git') + ' | distant ' + (plan.remote ?? 'aucun'));
   console.log('Mode ' + plan.mode + ' | publication ' + JSON.stringify(plan.publication) + ' | limites ' +
     plan.limits.turnMinutes + ' min par tour, ' + plan.limits.runHours + ' h par run');
-  if (plan.git) console.log('Base ' + plan.git.base + ' | fichiers modifiables ' + JSON.stringify(plan.git.writes));
+  if (plan.git) console.log('Base ' + plan.git.base + (plan.git.automatic ? ' | sélection automatique des fichiers du worktree' :
+    ' | fichiers modifiables ' + JSON.stringify(plan.git.writes)));
   if (plan.allowsIncludedQuota) console.log('Quota inclus autorisé pour les futurs lancements de cette portée.');
   console.log('Les contrôles locaux utilisent les droits et l’accès réseau du processus utilisateur.');
   for (const phase of plan.order) {
@@ -199,8 +200,8 @@ async function gitScope(options: InitOptions, project: LoadedPlan, store: FileSt
   if (process.platform === 'win32' && new Set(writes.map((path) => path.toLowerCase())).size !== writes.length) {
     throw new DevPilotError('permission', 'The approved write list contains case-insensitive duplicates.');
   }
-  if (options.live && (!options.codexHome || !writes.length)) {
-    throw new DevPilotError('permission', 'A live pilot requires a dedicated --codex-home and an explicit --write file list.');
+  if (options.live && !options.codexHome) {
+    throw new DevPilotError('permission', 'A live pilot requires a dedicated --codex-home.');
   }
   if (!options.live && options.codexHome) throw new DevPilotError('configuration', 'A dedicated Codex home belongs to a live pilot.');
   const selected = [options.publishTo, options.createPrivate, options.localRemote].filter(Boolean).length;
@@ -232,6 +233,7 @@ async function gitScope(options: InitOptions, project: LoadedPlan, store: FileSt
   return {
     base: sha.parse(git.revision), writes, destination, mode: options.live ? 'live' : 'simulated',
     profile: options.live ? await getCodexHome(options.codexHome) : null,
+    ...(options.live && writes.length === 0 && { automatic: true }),
   };
 }
 
@@ -482,7 +484,8 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
         }
       },
       connect: () => {
-        const adapter = live ? new AppServerAdapter(live, { outputSchema: proposalSchema }) :
+        const adapter = live ? new AppServerAdapter(live, { outputSchema: proposalSchema,
+          ...(approved.git?.automatic && managed && { projectTools: managed.discovery() }) }) :
           new AppServerAdapter({ command: process.execPath, args: [simulate, scenario, run.id, store.simulatorFile(run.id)],
             cwd, env: safeChildEnv() });
         return { adapter, hasExited: () => adapter.hasExited };
@@ -505,9 +508,13 @@ async function start(options: StartOptions, resuming = false): Promise<void> {
         },
       }),
       ...(live && approved.git && {
-        preparePrompt: async (_phase: Phase, prompt: string) => modelContext(cwd, approved.git!.writes, prompt),
-        materialize: async (_phase: { id: string }, result: { proposal?: string }) =>
-          applyProposal(cwd, approved.git!.writes, result.proposal),
+        preparePrompt: async (_phase: Phase, prompt: string) => approved.git!.automatic ? automaticPrompt(prompt) :
+          modelContext(cwd, approved.git!.writes, prompt),
+        materialize: async (_phase: { id: string }, result: { proposal?: string }, signal: AbortSignal) => {
+          await verify(signal);
+          if (approved.git!.automatic && managed) await managed.applyAutomatic(result.proposal, signal);
+          else await applyProposal(cwd, approved.git!.writes, result.proposal, signal);
+        },
       }),
       ...(scenario === 'mvp' && approved.git && {
         materialize: async (phase: { id: string }) => applyProposal(cwd, approved.git!.writes,

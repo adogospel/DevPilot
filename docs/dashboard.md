@@ -37,10 +37,12 @@ Le script `node examples/test-mvp.mjs`, à exécuter dans le dépôt DevPilot co
 ## Passer à un vrai projet
 
 1. Ajoutez et committez un cahier des charges Markdown et un manifeste `devpilot.plan.json` à la racine d’un projet Git propre. Le [manifeste d’exemple](../examples/phase-5-demo/devpilot.plan.json) illustre les champs requis. Déclarez les contrôles réels et gardez `autoPush: false` pour le premier lancement.
-2. Lancez `devpilot start` dans le projet. Dans l’import, sélectionnez **Codex avec ChatGPT**, indiquez le chemin de votre profil dédié, puis listez les fichiers texte que Codex peut proposer de modifier. Le [guide MVP](mvp.md#3-préparer-le-profil-codex-du-pilote-réel) détaille la connexion du profil.
+2. Lancez `devpilot start` dans le projet. Dans l’import, sélectionnez **Codex avec ChatGPT** et indiquez le chemin de votre profil dédié. Codex parcourt les chemins du projet et consulte les fichiers texte admissibles pour proposer des créations, modifications et suppressions. Le [guide MVP](mvp.md#3-préparer-le-profil-codex-du-pilote-réel) détaille la connexion du profil.
 3. Pour reprendre un projet déjà commencé, entrez les identifiants des phases que vous avez vérifiées. Ils doivent former un préfixe du plan. DevPilot affiche la prochaine phase dans l’aperçu. Un numéro de phase dans un fichier ou un message de commit ne valide aucune étape à lui seul.
 4. Vérifiez les contrôles, le dossier et la portée Git dans l’aperçu. L’option de quota durable permet les lancements suivants avec `devpilot start` seul. Si vous la laissez décochée, autorisez le quota au moment du lancement dans l’interface ou via `devpilot start --allow-quota`.
 5. Démarrez. En cas de demande de revue, ouvrez **Projets** pour retrouver le worktree, examinez les fichiers, puis approuvez ou refusez dans **Approbations**. Cliquez ensuite sur **Reprendre** dans le projet. La révision vérifiée est associée à la décision.
+
+Pour activer la sélection automatique sur un projet déjà approuvé avec une liste fixe, terminez ou arrêtez le run, puis réimportez le projet et approuvez le nouveau périmètre. La sélection automatique protège le manifeste, la spécification, les contrôles et les configurations sensibles.
 
 Pour un projet déjà importé, `devpilot start` lancé à la racine ou dans un sous-dossier retrouve le dossier enregistré et le dernier run réconciliable. Si le plan est déjà validé, le rapport est disponible. Si un run terminé en échec ou arrêté contient des phases validées, vérifiez et intégrez leurs changements puis réimportez leur préfixe vérifié avant un nouveau run. Utilisez **Importer un projet** pour revoir un périmètre modifié.
 
