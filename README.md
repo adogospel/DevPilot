@@ -7,10 +7,12 @@ DevPilot orchestre localement les phases d’un projet avec Codex. Il applique l
 Utiliser Node.js 24 LTS à partir de 24.14.0, npm et Git. Pour le diagnostic réel et le smoke test, installer la CLI officielle Codex. La version de référence est `0.175.0`. GitHub CLI est facultatif.
 
 ```powershell
-npm.cmd ci --ignore-scripts --no-audit
-if ($LASTEXITCODE -ne 0) { throw 'Installation npm incomplète.' }
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée.' }
+npm.cmd run setup
+```
+
+Une fois la compilation réussie, créez le lien si `devpilot.cmd` est encore indisponible.
+
+```powershell
 npm.cmd link --ignore-scripts
 devpilot.cmd --help
 ```

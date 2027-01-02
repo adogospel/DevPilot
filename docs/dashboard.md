@@ -2,18 +2,20 @@
 
 ## Installer la commande sous Windows
 
-Ouvrez PowerShell dans le dépôt DevPilot. Exécutez ces étapes une fois après l’installation, puis compilez à nouveau après une mise à jour du dépôt.
+Ouvrez PowerShell dans le dépôt DevPilot et exécutez la commande suivante. Elle installe ou complète les dépendances en place, puis compile DevPilot si l’installation réussit. Relancez-la après une mise à jour du dépôt.
 
 ```powershell
-npm.cmd ci --ignore-scripts
-if ($LASTEXITCODE -ne 0) { throw 'Installation incomplète. Corrigez l’erreur npm avant de relancer.' }
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée. Corrigez le build avant de créer le lien.' }
+npm.cmd run setup
+```
+
+Si `devpilot.cmd` est encore indisponible après une compilation réussie, créez le lien une seule fois.
+
+```powershell
 npm.cmd link --ignore-scripts
 devpilot.cmd --version
 ```
 
-Si `npm ci` affiche `EBUSY` sous Windows, un processus utilise encore le dossier indiqué. Arrêtez les runs actifs depuis le tableau de bord, fermez le terminal du dashboard ou du serveur de développement concerné, puis relancez le bloc. Si le verrou persiste, recherchez le chemin indiqué dans les handles associés du Moniteur de ressources Windows. Après un `npm ci` interrompu, `tsc` peut manquer jusqu’à la fin d’une installation réussie.
+Dans PowerShell, copiez uniquement les commandes. `PS C:\…>` et `>>` sont des invites affichées par le terminal. Si une ancienne installation avec `npm ci` a laissé des dépendances manquantes, relancez `npm.cmd run setup`. Si `EBUSY` persiste, fermez le processus qui utilise le chemin indiqué. Le Moniteur de ressources Windows permet de rechercher les handles associés à ce chemin.
 
 `devpilot` et `DevPilot Start` fonctionnent depuis un projet lorsque le dossier des exécutables npm est dans `PATH`. Si PowerShell refuse les scripts `.ps1`, utilisez `devpilot.cmd start`. Si la commande est inconnue, affichez le dossier à ajouter au `PATH` utilisateur avec `npm.cmd prefix -g`, puis ouvrez un nouveau terminal. Vous pouvez aussi ouvrir le dashboard depuis le dépôt DevPilot avec `npm.cmd run devpilot -- dashboard`.
 

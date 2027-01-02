@@ -5,10 +5,8 @@
 Depuis le dépôt DevPilot, avec Node.js 24.14 ou supérieur dans la série 24, npm et Git dans le PATH.
 
 ```powershell
-npm.cmd ci --ignore-scripts
-if ($LASTEXITCODE -ne 0) { throw 'Installation npm incomplète.' }
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw 'Compilation échouée.' }
+npm.cmd run setup
+if ($LASTEXITCODE -ne 0) { throw 'Installation ou compilation incomplète.' }
 npm.cmd test
 node examples/test-mvp.mjs
 ```

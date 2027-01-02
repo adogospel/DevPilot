@@ -13,6 +13,7 @@
     "devpilot": "dist/packages/cli/src/main.js"
   },
   "scripts": {
+    "setup": "npm install --ignore-scripts --prefer-offline --no-audit --no-fund && npm run build",
     "lint": "eslint packages apps tests playwright.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",
