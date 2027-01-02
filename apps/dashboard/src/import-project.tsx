@@ -52,8 +52,9 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
         <label>Dossier du projet<input name="root" defaultValue={directory} placeholder="C:\Projets\mon-app" required /></label>
         <label>Manifeste des phases<input name="plan" defaultValue="devpilot.plan.json" required /></label>
       </div>
-      <p className="muted">Versionnez le manifeste et le cahier des charges dans le projet. Indiquez uniquement les phases déjà vérifiées.</p>
-      <label>Phases validées avant l’import <input name="completed" placeholder="phase-01, phase-02" /></label>
+      <p className="muted">Versionnez le manifeste et le cahier des charges dans le projet.</p>
+      <label>Phases validées avant l’import <input name="completed" aria-describedby="import-completed-help" /></label>
+      <p id="import-completed-help" className="muted">Laissez ce champ vide pour démarrer à la première phase du manifeste. Pour reprendre, indiquez les identifiants des premières phases déjà vérifiées dans ce manifeste, dans leur ordre.</p>
       <fieldset><legend>Mode d’exécution</legend>
         <label className="choice"><input type="radio" name="mode" checked={!live} onChange={() => setLive(false)} /> Simulateur</label>
         <label className="choice"><input type="radio" name="mode" checked={live} onChange={() => setLive(true)} /> Codex avec ChatGPT</label>
@@ -66,7 +67,7 @@ export function ImportProject({ directory, onSaved, onCancel }: Props) {
       </>}
       {(live || managed) && <>
         <details><summary>Publication GitHub</summary>
-          <p className="muted">La publication dépend aussi de la politique du manifeste. Choisissez au plus une destination.</p>
+          <p className="muted">Laissez ces champs vides si le manifeste désactive le push automatique. Si le push est activé et que le dépôt d’origine GitHub convient, DevPilot le détecte automatiquement.</p>
           <div className="fields">
             <label>Dépôt GitHub existant<input name="remote" type="url" placeholder="https://github.com/compte/depot.git" /></label>
             <label>Dépôt privé à créer<input name="create" placeholder="compte/depot" /></label>

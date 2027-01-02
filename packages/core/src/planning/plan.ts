@@ -128,8 +128,14 @@ export function buildPrompt(loaded: LoadedPlan, phase: Phase, completed: readonl
 }
 
 export function importedPrefix(order: readonly Phase[], completed: readonly string[]): string[] {
-  if (completed.some((id, index) => order[index]?.id !== id)) {
-    throw new DevPilotError('configuration', 'Imported phases must be an explicitly confirmed prefix of the execution order.');
+  const mismatch = completed.findIndex((id, index) => order[index]?.id !== id);
+  if (mismatch !== -1) {
+    const expected = order[mismatch]?.id;
+    if (!expected) {
+      throw new DevPilotError('configuration', 'La liste contient plus de phases que le manifeste. Retirez les phases en trop.');
+    }
+    const hint = mismatch === 0 ? ' Laissez le champ vide pour démarrer à cette phase.' : '';
+    throw new DevPilotError('configuration', `Les phases validées doivent suivre l’ordre du manifeste depuis la première. La phase attendue en position ${mismatch + 1} est « ${expected} ».${hint}`);
   }
   return [...completed];
 }

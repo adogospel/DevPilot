@@ -96,6 +96,7 @@ async function confirm(text: string, signal?: AbortSignal): Promise<boolean> {
 }
 
 async function prepare(project: LoadedPlan, imported: string[], gitPolicy?: GitPolicy, rememberQuota?: boolean) {
+  const confirmed = importedPrefix(project.order, imported);
   const [bindings, git, validationSeal] = await Promise.all([
     resolveChecks(project, findExecutable), inspectGit(project.root, findExecutable),
     validationRevision(project, new AbortController().signal),
@@ -103,7 +104,7 @@ async function prepare(project: LoadedPlan, imported: string[], gitPolicy?: GitP
   const registration: Registration = {
     version: 1, project: project.plan.project, root: project.root, manifest: project.manifest,
     digest: project.digest, approvedAt: new Date().toISOString(), branch: git.branch, remoteHash: git.remoteHash,
-    bindings, validationSeal, imported: importedPrefix(project.order, imported), ...(gitPolicy && { git: gitPolicy }),
+    bindings, validationSeal, imported: confirmed, ...(gitPolicy && { git: gitPolicy }),
     ...(rememberQuota && { allowIncludedQuota: true }),
   };
   return { registration, git };
@@ -205,9 +206,14 @@ async function gitScope(options: InitOptions, project: LoadedPlan, store: FileSt
   }
   if (!options.live && options.codexHome) throw new DevPilotError('configuration', 'A dedicated Codex home belongs to a live pilot.');
   const selected = [options.publishTo, options.createPrivate, options.localRemote].filter(Boolean).length;
-  if (selected > 1 || (selected && !project.plan.policy.autoPush) ||
-      (project.plan.policy.autoPush && !project.plan.policy.autoCommit)) {
-    throw new DevPilotError('permission', 'Publication needs autoCommit, autoPush and at most one explicit destination.');
+  if (selected > 1) {
+    throw new DevPilotError('permission', 'Choisissez une seule destination de publication.');
+  }
+  if (selected && !project.plan.policy.autoPush) {
+    throw new DevPilotError('permission', 'Le manifeste désactive le push automatique (autoPush: false). Laissez les champs de destination vides pour continuer.');
+  }
+  if (project.plan.policy.autoPush && !project.plan.policy.autoCommit) {
+    throw new DevPilotError('permission', 'Le push automatique nécessite aussi autoCommit: true dans le manifeste.');
   }
   if (options.createPrivate && !project.plan.policy.autoCreateRepo) {
     throw new DevPilotError('permission', 'Private creation requires autoCreateRepo in the approved plan.');

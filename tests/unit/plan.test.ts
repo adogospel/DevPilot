@@ -34,7 +34,9 @@ describe('ordered project manifest', () => {
     const order = orderedPhases(fixturePlan([phase('third', ['first']), phase('first'), phase('last')]));
     expect(order.map(({ id }) => id)).toEqual(['first', 'third', 'last']);
     expect(importedPrefix(order, ['first', 'third'])).toEqual(['first', 'third']);
-    expect(() => importedPrefix(order, ['third'])).toThrow(/prefix/u);
+    expect(() => importedPrefix(order, ['third'])).toThrow(/« first ».*Laissez le champ vide/u);
+    expect(() => importedPrefix(order, ['first', 'last'])).toThrow(/position 2 est « third »/u);
+    expect(() => importedPrefix(order, ['first', 'third', 'last', 'extra'])).toThrow(/plus de phases que le manifeste/u);
   });
 
   it.each([
