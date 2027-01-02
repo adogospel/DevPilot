@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
+import { access, lstat, mkdtemp, readdir, realpath, rmdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path';
 import { DevPilotError } from '../../shared/src/errors.js';
@@ -102,12 +102,17 @@ export async function getCodexHome(override?: string): Promise<string> {
 export async function assertDedicatedHome(home: string): Promise<void> {
   for (const entry of ['config.toml', 'config.d', 'profiles', 'skills', 'plugins', 'rules', 'AGENTS.md', 'AGENTS.override.md']) {
     try {
-      await lstat(join(home, entry));
+      const path = join(home, entry);
+      const stat = await lstat(path);
+      if (entry === 'skills' && stat.isDirectory() && !stat.isSymbolicLink()) {
+        const installed = await readdir(path, { withFileTypes: true });
+        if (installed.every((item) => item.name === '.system' && item.isDirectory() && !item.isSymbolicLink())) continue;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw new DevPilotError('permission', 'Could not verify the dedicated Codex profile.');
     }
-    throw new DevPilotError('permission', 'Use a dedicated Codex profile without custom configuration, plugins or instructions.');
+    throw new DevPilotError('permission', `Le profil Codex dédié contient un élément personnalisé incompatible (${entry}).`);
   }
 }
 
@@ -115,7 +120,7 @@ export function realServer(command: string, cwd: string, home: string, live: boo
   const args = ['app-server', '--listen', 'stdio://'];
   if (live) {
     args.push('--strict-config', '-c', 'forced_login_method="chatgpt"', '-c', 'model_provider="openai"',
-      '-c', 'web_search="disabled"', '-c', 'analytics.enabled=false');
+      '-c', 'web_search="disabled"', '-c', 'analytics.enabled=false', '-c', 'skills.bundled.enabled=false');
     if (isWindows) args.push('-c', 'windows.sandbox="elevated"');
     for (const feature of ['shell_tool', 'plugins', 'apps', 'browser_use', 'computer_use',
       'skill_mcp_dependency_install', 'multi_agent', 'multi_agent_v2']) {
