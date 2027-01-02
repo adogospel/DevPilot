@@ -254,7 +254,8 @@ export class AppServerAdapter implements CodexAdapter {
       if (value.thread.status.type === 'active' || value.thread.status.type === 'systemError') {
         throw new DevPilotError('busy', 'The thread is active or needs reconciliation.');
       }
-      this.loaded = Object.freeze({ id: value.thread.id, sessionId: value.thread.sessionId ?? value.thread.id });
+      this.loaded = Object.freeze({ id: value.thread.id, sessionId: value.thread.sessionId ?? value.thread.id,
+        ...(value.model && { model: value.model }) });
       return this.loaded;
     } finally {
       this.loading = false;
@@ -365,6 +366,13 @@ export class AppServerAdapter implements CodexAdapter {
       const item: ItemEvent = { kind: 'item', stage: method === 'item/started' ? 'started' : 'completed', turn: { threadId, turnId } };
       if (active.ref?.turnId === turnId) this.emit(item);
       if (!active.ref && active.earlyItems.length < 128) active.earlyItems.push(item);
+    } else if (method === 'thread/tokenUsage/updated') {
+      const event = wire.tokenUsage.safeParse(params);
+      if (!event.success) return this.log('malformedNotification');
+      const { threadId, turnId, tokenUsage } = event.data;
+      if (this.active?.ref?.threadId === threadId && this.active.ref.turnId === turnId) {
+        this.emit({ kind: 'tokenUsage', turn: { threadId, turnId }, last: tokenUsage.last.totalTokens, total: tokenUsage.total.totalTokens });
+      }
     } else if (method === 'account/rateLimits/updated') {
       const event = z.object({ rateLimits: wire.bucket }).safeParse(params);
       if (event.success) this.emit({ kind: 'quotaUpdated', bucket: wire.quotaBucket(event.data.rateLimits) });

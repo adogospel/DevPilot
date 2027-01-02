@@ -5,7 +5,7 @@ import { destinationSchema } from './policy.js';
 import type { Destination } from './policy.js';
 
 export const decisionSchema = z.object({
-  id: z.string(), runId: z.uuid(), project: z.string(), action: z.enum(['selectRemote', 'createPrivate', 'reviewChanges', 'providerDenied']),
+  id: z.string(), runId: z.uuid(), project: z.string(), action: z.enum(['selectRemote', 'createPrivate', 'reviewChanges', 'validatePhase', 'providerDenied']),
   scope: z.string(), status: z.enum(['pending', 'approved', 'denied']),
   destination: destinationSchema.nullable(), requestedAt: z.iso.datetime(), decidedAt: z.iso.datetime().nullable(),
 });

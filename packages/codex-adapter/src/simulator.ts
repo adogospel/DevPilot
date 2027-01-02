@@ -135,7 +135,7 @@ input.on('line', (line) => {
         thread: { id: threadId, sessionId, status: { type: scenario === 'active-thread' ? 'active' : 'idle' } },
         cwd: scenario === 'bad-scope' ? process.cwd() + '/unexpected' : params.cwd,
         sandbox: { type: 'readOnly', networkAccess: false },
-        approvalPolicy: 'never', modelProvider: 'openai',
+        approvalPolicy: 'never', modelProvider: 'openai', model: 'simulator',
       } });
       break;
     case 'thread/read':
@@ -225,6 +225,10 @@ input.on('line', (line) => {
         finish('completed', threadId, 'unrelated-turn'),
         { method: 'future/unknown', params: { value: 'é' } },
         { method: 'account/rateLimits/updated', params: { rateLimits: quota } },
+        { method: 'thread/tokenUsage/updated', params: { threadId, turnId: 'unrelated-turn',
+          tokenUsage: { last: { totalTokens: 999 }, total: { totalTokens: 999 } } } },
+        { method: 'thread/tokenUsage/updated', params: { threadId, turnId: turns,
+          tokenUsage: { last: { totalTokens: 12 }, total: { totalTokens: 12 * turnNumber } } } },
         { method: 'item/completed', params: { threadId, turnId: turns, item: { type: 'agentMessage', text: 'é' } } },
       ];
       if (scenario === 'unmatched') {

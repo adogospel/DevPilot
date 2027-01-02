@@ -24,6 +24,7 @@ const registrationSchema = z.strictObject({
   bindings: z.record(projectIdSchema, z.record(projectIdSchema, bindingSchema)),
   validationSeal: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   git: gitPolicySchema.optional(),
+  allowIncludedQuota: z.literal(true).optional(),
 });
 export type Registration = z.infer<typeof registrationSchema>;
 
@@ -32,6 +33,7 @@ export function approvalDigest(registration: Registration, seal = registration.v
   return createHash('sha256').update(JSON.stringify([
     version, project, root, digest, branch, remoteHash, bindings, imported, ...(seal ? [validationSeal] : []),
     ...(registration.git ? [registration.git] : []),
+    ...(registration.allowIncludedQuota ? [true] : []),
   ])).digest('hex');
 }
 
@@ -39,6 +41,19 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'E
 const controlSchema = z.enum(['pause', 'stop']);
 export type RunControl = z.infer<typeof controlSchema>;
 const resumable = new Set(['running', 'waitingQuota', 'waitingApproval', 'paused', 'recovering']);
+
+export function canResume(run: RunSnapshot | null): boolean {
+  return !!run?.runtime && run.status !== 'stopped' && (resumable.has(run.status) || !!run.runtime.pending ||
+    run.phases.some(({ status }) => status === 'readyToPush'));
+}
+
+const queueRow = z.object({ project_id: projectIdSchema, position: z.int(), action: z.enum(['start', 'resume']),
+  state: z.enum(['queued', 'paused', 'dispatching', 'failed']), allow_quota: z.int(),
+  previous_run: z.string().nullable(), queued_at: z.string(), problem: z.string().nullable() });
+export type QueueEntry = z.infer<typeof queueRow>;
+
+const eventRow = z.object({ id: z.int(), phase_id: z.string().nullable(), type: z.string(),
+  safe_payload: z.string(), created_at: z.string() });
 
 function processExists(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true;
@@ -198,6 +213,17 @@ export class FileState {
       if (root && (!within(root, registration.root) || !within(registration.root, root))) {
         throw new DevPilotError('permission', 'This project ID is already registered for another directory.');
       }
+      const duplicate = db.prepare('SELECT canonical_path FROM projects WHERE id<>?').all(registration.project)
+        .some((row) => within(String(row.canonical_path), registration.root) && within(registration.root, String(row.canonical_path)));
+      if (duplicate) throw new DevPilotError('busy', 'This directory is already registered under another project ID.');
+      const current = this.latest(db, registration.project);
+      const queued = db.prepare("SELECT 1 FROM project_queue WHERE project_id=? AND state<>'failed'").get(registration.project);
+      const active = db.prepare('SELECT pid FROM leases WHERE slot=1 AND project_id=?').get(registration.project);
+      const old = db.prepare('SELECT scope_hash FROM approvals WHERE project_id=?').get(registration.project);
+      if ((queued || (active && processExists(Number(active.pid))) || canResume(current)) &&
+          old?.scope_hash !== approvalDigest(registration)) {
+        throw new DevPilotError('busy', 'Finish or stop the existing run and remove its queue entry before changing its permissions.');
+      }
       db.prepare('INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET plan_hash=excluded.plan_hash')
         .run(registration.project, registration.root, registration.digest, registration.approvedAt);
       db.prepare('INSERT INTO approvals VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET scope_hash=excluded.scope_hash, decided_at=excluded.decided_at, payload=excluded.payload')
@@ -211,6 +237,142 @@ export class FileState {
       await this.readLegacy(this.file('run', project), runSnapshotSchema);
     if (run && run.project !== project) throw new DevPilotError('protocol', 'The stored run does not match the requested project.');
     return run;
+  }
+
+  async registrations(): Promise<Registration[]> {
+    return await this.query((db) => db.prepare('SELECT payload FROM approvals ORDER BY project_id').all()
+      .map(({ payload }) => registrationSchema.parse(JSON.parse(String(payload))))) ?? [];
+  }
+
+  async runs(project: string): Promise<RunSnapshot[]> {
+    return await this.query((db) => db.prepare('SELECT payload FROM runs WHERE project_id=? ORDER BY started_at DESC,rowid DESC LIMIT 30')
+      .all(project).map(({ payload }) => runSnapshotSchema.parse(JSON.parse(String(payload))))) ?? [];
+  }
+
+  async runById(id: string): Promise<RunSnapshot | null> {
+    return this.query((db) => {
+      const row = db.prepare('SELECT payload FROM runs WHERE id=?').get(id);
+      return row ? runSnapshotSchema.parse(JSON.parse(String(row.payload))) : null;
+    });
+  }
+
+  async events(id: string, after: number, limit = 100) {
+    const rows = await this.query((db) => (after ? db.prepare('SELECT id,phase_id,type,safe_payload,created_at FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?').all(id, after, limit) :
+      db.prepare('SELECT id,phase_id,type,safe_payload,created_at FROM events WHERE run_id=? ORDER BY id DESC LIMIT ?').all(id, limit).reverse()));
+    return (rows ?? []).map((row) => eventRow.parse(row));
+  }
+
+  async queue(): Promise<QueueEntry[]> {
+    return await this.query((db) => {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_queue'").get()) return [];
+      return db.prepare('SELECT * FROM project_queue ORDER BY position').all().map((row) => queueRow.parse(row));
+    }) ?? [];
+  }
+
+  async enqueue(project: string, intent: 'auto' | 'start' | 'resume', allowQuota: boolean, expectedRun?: string): Promise<QueueEntry> {
+    return this.write((db) => transaction(db, () => {
+      const run = this.latest(db, project);
+      if (expectedRun && run?.id !== expectedRun) throw new DevPilotError('busy', 'Ce run n’est plus le run courant.');
+      const current = db.prepare('SELECT * FROM project_queue WHERE project_id=?').get(project);
+      if (current && current.state !== 'failed') return queueRow.parse(current);
+      const lease = db.prepare('SELECT pid,project_id FROM leases WHERE slot=1').get();
+      if (lease?.project_id === project && processExists(Number(lease.pid))) {
+        throw new DevPilotError('busy', 'Un run de ce projet est déjà actif.');
+      }
+      const registered = db.prepare('SELECT payload FROM approvals WHERE project_id=?').get(project);
+      if (!registered) throw new DevPilotError('configuration', 'Importez et approuvez le projet avant de le lancer.');
+      const registration = registrationSchema.parse(JSON.parse(String(registered.payload)));
+      if (registration.git?.mode === 'live' && !allowQuota && !registration.allowIncludedQuota) {
+        throw new DevPilotError('permission', 'Autorisez explicitement le quota inclus de ChatGPT pour ce projet.');
+      }
+      const action = intent === 'auto' ? canResume(run) ? 'resume' : 'start' : intent;
+      if (action === 'resume' && !canResume(run)) throw new DevPilotError('configuration', 'Aucun run à reprendre.');
+      if (action === 'start' && canResume(run)) throw new DevPilotError('busy', 'Un run existe déjà. Utilisez resume.');
+      if (action === 'start' && intent === 'auto' && run?.status === 'completed' && run.planHash === registration.digest) {
+        throw new DevPilotError('configuration', 'Toutes les phases du plan actuel sont terminées. Consultez le rapport.');
+      }
+      if (action === 'start' && intent === 'auto' && run?.planHash === registration.digest &&
+          ['failed', 'blocked', 'stopped'].includes(run.status) &&
+          run.phases.some(({ id, status }) => status === 'completed' && !registration.imported.includes(id))) {
+        throw new DevPilotError('permission', 'Le dernier run a validé des phases. Vérifiez et intégrez leurs changements, puis réimportez les phases confirmées avant de lancer un nouveau run.');
+      }
+      db.prepare('INSERT OR REPLACE INTO project_queue VALUES (?,(SELECT coalesce(max(position),0)+1 FROM project_queue),?,?,?, ?,?,NULL)')
+        .run(project, action, 'queued', Number(allowQuota || !!registration.allowIncludedQuota), run?.id ?? null, new Date().toISOString());
+      return queueRow.parse(db.prepare('SELECT * FROM project_queue WHERE project_id=?').get(project));
+    }));
+  }
+
+  async changeQueue(project: string, action: 'pause' | 'resume' | 'remove' | 'up' | 'down'): Promise<boolean> {
+    return this.write((db) => transaction(db, () => {
+      const value = db.prepare('SELECT * FROM project_queue WHERE project_id=?').get(project);
+      if (!value || value.state === 'dispatching') return false;
+      const entry = queueRow.parse(value);
+      if (action === 'remove') db.prepare('DELETE FROM project_queue WHERE project_id=?').run(project);
+      if (action === 'pause' && entry.state === 'queued') db.prepare("UPDATE project_queue SET state='paused' WHERE project_id=?").run(project);
+      if (action === 'resume' && entry.state === 'paused') db.prepare("UPDATE project_queue SET state='queued' WHERE project_id=?").run(project);
+      if (action === 'up' || action === 'down') {
+        const adjacent = action === 'up' ? '< ? ORDER BY position DESC' : '> ? ORDER BY position ASC';
+        const other = db.prepare("SELECT project_id,position FROM project_queue WHERE state IN ('queued','paused') AND position " + adjacent + ' LIMIT 1').get(entry.position);
+        if (other) {
+          const place = db.prepare('UPDATE project_queue SET position=? WHERE project_id=?');
+          place.run(entry.position, String(other.project_id));
+          place.run(Number(other.position), project);
+        }
+      }
+      return true;
+    }));
+  }
+
+  async acquireQueue(): Promise<boolean> {
+    return this.write((db) => transaction(db, () => {
+      const current = db.prepare('SELECT pid FROM queue_lease WHERE slot=1').get();
+      if (current && processExists(Number(current.pid))) return false;
+      db.prepare('INSERT OR REPLACE INTO queue_lease VALUES (1,?)').run(process.pid);
+      db.prepare("UPDATE project_queue SET state='failed', problem='Superviseur interrompu. Vérifiez le dernier run puis relancez.' WHERE state='dispatching'").run();
+      return true;
+    }));
+  }
+
+  async claimQueue(): Promise<QueueEntry | 'busy' | null> {
+    return this.write((db) => transaction(db, () => {
+      const next = db.prepare("SELECT * FROM project_queue WHERE state='queued' ORDER BY position LIMIT 1").get();
+      if (!next) {
+        db.prepare('DELETE FROM queue_lease WHERE pid=?').run(process.pid);
+        return null;
+      }
+      const runner = db.prepare('SELECT pid FROM leases WHERE slot=1').get();
+      if (runner && processExists(Number(runner.pid))) return 'busy';
+      const item = queueRow.parse(next);
+      db.prepare("UPDATE project_queue SET state='dispatching' WHERE project_id=?").run(item.project_id);
+      return item;
+    }));
+  }
+
+  async finishQueue(project: string, problem: string | null): Promise<void> {
+    await this.write((db) => {
+      if (problem) db.prepare("UPDATE project_queue SET state='failed',problem=? WHERE project_id=? AND state='dispatching'").run(problem, project);
+      else db.prepare("DELETE FROM project_queue WHERE project_id=? AND state='dispatching'").run(project);
+    });
+  }
+
+  async activeProject(): Promise<string | null> {
+    return this.query((db) => {
+      const runner = db.prepare('SELECT pid,project_id FROM leases WHERE slot=1').get();
+      return runner?.project_id && processExists(Number(runner.pid)) ? String(runner.project_id) : null;
+    });
+  }
+
+  async dashboardRevision(): Promise<string> {
+    const active = await this.activeProject();
+    const queue = await this.queue();
+    const changes = await this.query((db) => {
+      const issues = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decisions'").get() ?
+        db.prepare("SELECT count(*) AS count,max(json_extract(payload,'$.decidedAt')) AS decided FROM decisions").get() : null;
+      return [db.prepare('SELECT max(id) AS changed FROM events').get(),
+        db.prepare('SELECT count(*) AS count,max(decided_at) AS changed FROM approvals').get(),
+        db.prepare('SELECT count(*) AS count,max(requested_at) AS changed FROM controls').get(), issues];
+    });
+    return JSON.stringify([active, queue, changes]);
   }
 
   async saveRun(run: RunSnapshot): Promise<void> {
@@ -288,7 +450,10 @@ export class FileState {
     if (payload !== previous) {
       db.prepare('INSERT INTO events(run_id,phase_id,type,safe_payload,created_at) VALUES (?,?,?,?,?)').run(
         run.id, run.currentPhase, run.status, JSON.stringify({ pending: runtime?.pending?.kind ?? null,
-          revision: runtime?.revision ?? null, waitingFor: runtime?.waitingFor ?? null }), at);
+          revision: runtime?.revision ?? null, waitingFor: runtime?.waitingFor ?? null,
+          phaseStatus: run.phases.find(({ id }) => id === run.currentPhase)?.status ?? null,
+          completed: run.phases.filter(({ status }) => status === 'completed').length,
+          problem: run.problem?.message ?? null }), at);
       const configured = Number(process.env.DEVPILOT_EVENT_LIMIT ?? 1000);
       const limit = Number.isInteger(configured) && configured >= 10 && configured <= 10_000 ? configured : 1000;
       db.prepare('DELETE FROM events WHERE run_id=? AND id NOT IN (SELECT id FROM events WHERE run_id=? ORDER BY id DESC LIMIT ?)').run(run.id, run.id, limit);

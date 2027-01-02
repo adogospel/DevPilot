@@ -53,14 +53,15 @@ describe('Codex App Server over stdio', () => {
     const events: CodexEvent[] = [];
     const unsubscribe = adapter.subscribeEvents((event) => events.push(event));
     const thread = await adapter.createThread();
-    expect(thread).toEqual({ id: 'sim-thread-1', sessionId: 'sim-session-1' });
+    expect(thread).toEqual({ id: 'sim-thread-1', sessionId: 'sim-session-1', model: 'simulator' });
     const result = await adapter.runTurn(thread, 'Reply with the test marker.');
     expect(result).toEqual({ threadId: thread.id, turnId: 'sim-turn-1', status: 'completed', failure: null, approvalRefused: false });
-    expect(events.map(({ kind }) => kind)).toEqual(['turnStarted', 'quotaUpdated', 'item', 'turnFinished']);
+    expect(events.map(({ kind }) => kind)).toEqual(['turnStarted', 'quotaUpdated', 'tokenUsage', 'item', 'turnFinished']);
+    expect(events).toContainEqual({ kind: 'tokenUsage', turn: { threadId: thread.id, turnId: 'sim-turn-1' }, last: 12, total: 12 });
     expect(JSON.stringify(events)).not.toContain('agentMessage');
     unsubscribe();
     await adapter.close();
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(5);
   });
 
   it('handles a matching terminal notification before the start response', async () => {

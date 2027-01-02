@@ -162,9 +162,23 @@ class Sequence {
     if (!this.connection) {
       this.connection = this.options.connect();
       this.connection.adapter.subscribeEvents((event) => {
-        if (event.kind === 'quotaUpdated') this.quotaDirty = true;
+        if (event.kind === 'quotaUpdated') {
+          this.quotaDirty = true;
+          if (JSON.stringify(this.runtime.quotaUpdate?.bucket) !== JSON.stringify(event.bucket)) {
+            this.runtime.quotaUpdate = { bucket: event.bucket, at: new Date(this.clock.now()).toISOString() };
+            void this.save();
+          }
+          return;
+        }
         const pending = this.runtime.pending;
         if (pending?.kind !== 'turn') return;
+        if (event.kind === 'tokenUsage' && pending.id === event.turn.turnId && this.run.thread?.id === event.turn.threadId) {
+          const observed = { turnId: event.turn.turnId, last: event.last, total: event.total };
+          if (JSON.stringify(this.runtime.tokenUsage) !== JSON.stringify(observed)) {
+            this.runtime.tokenUsage = observed;
+            void this.save();
+          }
+        }
         if (event.kind === 'turnStarted' && event.turn.threadId === this.run.thread?.id) {
           pending.id = event.turn.turnId;
           void this.save();
@@ -229,6 +243,10 @@ class Sequence {
         throw new DevPilotError('protocol', 'Codex resumed a different session.');
       }
       this.loaded = resumed;
+      if (resumed.model && this.run.thread.model !== resumed.model) {
+        this.run.thread = resumed;
+        await this.save();
+      }
     } else {
       this.runtime.pending = { kind: 'thread', phase: state.id, id: null };
       await this.save();
@@ -442,6 +460,7 @@ class Sequence {
 
   private observe(limits: RateLimits): void {
     this.quotaDirty = false;
+    delete this.runtime.quotaUpdate;
     this.runtime.quota = limits.kind === 'available' ? { ...limits, buckets: [...limits.buckets] } : limits;
     this.runtime.observedAt = new Date(this.clock.now()).toISOString();
   }

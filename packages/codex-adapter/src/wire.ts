@@ -80,11 +80,16 @@ export function quotaBucket(value: z.infer<typeof bucket>, key?: string): QuotaB
 const threadStatus = z.object({ type: z.enum(['notLoaded', 'idle', 'systemError', 'active']) });
 export const thread = z.object({
   thread: z.object({ id, sessionId: id.optional(), status: threadStatus }),
+  model: id.optional(),
   cwd: z.string().min(1),
   modelProvider: z.string(),
   approvalPolicy: z.unknown(),
   sandbox: z.object({ type: z.string(), networkAccess: z.boolean().optional() }),
 });
+
+const tokenCount = z.object({ totalTokens: z.int().nonnegative() });
+export const tokenUsage = z.object({ threadId: id, turnId: id,
+  tokenUsage: z.object({ total: tokenCount, last: tokenCount }) });
 
 export const finalStatus = z.enum(['completed', 'interrupted', 'failed']);
 export const threadMetadata = z.object({ thread: z.object({ id, sessionId: id.optional(),

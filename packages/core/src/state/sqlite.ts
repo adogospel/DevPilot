@@ -29,6 +29,11 @@ const migrations = [
     'CREATE TABLE decisions (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), project_id TEXT NOT NULL, payload TEXT NOT NULL) STRICT',
     'CREATE INDEX decisions_project ON decisions(project_id)',
   ],
+  [
+    "CREATE TABLE project_queue (project_id TEXT PRIMARY KEY REFERENCES projects(id), position INTEGER NOT NULL, action TEXT NOT NULL CHECK(action IN ('start','resume')), state TEXT NOT NULL CHECK(state IN ('queued','paused','dispatching','failed')), allow_quota INTEGER NOT NULL CHECK(allow_quota IN (0,1)), previous_run TEXT, queued_at TEXT NOT NULL, problem TEXT) STRICT",
+    'CREATE INDEX project_queue_order ON project_queue(position)',
+    'CREATE TABLE queue_lease (slot INTEGER PRIMARY KEY CHECK(slot=1), pid INTEGER NOT NULL) STRICT',
+  ],
 ];
 
 export function transaction<T>(db: DatabaseSync, action: () => T): T {

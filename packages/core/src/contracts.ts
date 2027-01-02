@@ -87,6 +87,7 @@ export type RateLimits =
 export interface ThreadRef {
   readonly id: string;
   readonly sessionId: string;
+  readonly model?: string | undefined;
 }
 
 export interface TurnRef {
@@ -109,5 +110,6 @@ export type CodexEvent =
   | { kind: 'item'; stage: 'started' | 'completed'; turn: TurnRef }
   | { kind: 'approvalDenied' }
   | { kind: 'quotaUpdated'; bucket: QuotaBucket }
+  | { kind: 'tokenUsage'; turn: TurnRef; last: number; total: number }
   | { kind: 'accountUpdated' }
   | { kind: 'connectionClosed' };
