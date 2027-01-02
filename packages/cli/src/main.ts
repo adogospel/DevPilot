@@ -258,9 +258,20 @@ common(cli.command('demo').description('tester un tour dans un projet temporaire
   .option('--allow-quota', 'autoriser un tour consommant le quota ChatGPT')
   .option('--interrupt', 'interrompre le tour et vérifier la reprise').action(demo);
 registerWorkflow(cli);
+cli.command('dashboard').description('ouvrir le tableau de bord local')
+  .option('--no-open', 'afficher le lien sans ouvrir de navigateur')
+  .option('--json', 'afficher le lien en JSON')
+  .option('--port <number>', 'port local, automatique par défaut', (text: string) => {
+    const port = Number(text);
+    if (!/^\d{1,5}$/u.test(text) || port > 65535) throw new Error('Port local invalide.');
+    return port;
+  }).action(async (options: { open: boolean; json?: boolean; port?: number }) =>
+    (await import('./dashboard.js')).openDashboard(null, options));
 
 try {
-  await cli.parseAsync(process.argv);
+  const args = process.argv.slice(2);
+  if (args[0] && !args[0].startsWith('-')) args[0] = args[0].toLowerCase();
+  await cli.parseAsync(args, { from: 'user' });
 } catch (error) {
   if (error instanceof CommanderError) process.exitCode = error.exitCode === 0 ? 0 : 2;
   else {

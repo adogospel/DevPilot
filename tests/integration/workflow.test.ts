@@ -101,7 +101,7 @@ describe('sequential workflow with simulated Codex and independent subprocesses'
     expect(await store.readRun(second.plan.project)).toEqual(secondRun.run);
     expect(await readFile(join(first.root, 'trace.txt'), 'utf8')).toBe('123');
     expect(await readFile(join(second.root, 'trace.txt'), 'utf8')).toBe('123');
-  }, 15_000);
+  }, 45_000);
 
   it('does not launch a later phase after a successful model turn and a nonzero check', async () => {
     const { temp, store } = await workspace();

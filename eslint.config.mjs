@@ -1,7 +1,7 @@
 import tseslint from 'typescript-eslint';
 
 export default [
-  { ignores: ['dist/**', 'coverage/**', '.devpilot-schemas/**'] },
+  { ignores: ['dist/**', 'coverage/**', 'test-results/**', 'playwright-report/**', '.devpilot-schemas/**'] },
   ...tseslint.configs.recommended,
   {
     rules: {

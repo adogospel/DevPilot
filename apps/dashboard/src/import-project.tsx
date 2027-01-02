@@ -1,0 +1,102 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { api } from './api.js';
+import type { ImportPreview } from './api.js';
+
+interface Props {
+  directory: string;
+  onSaved: (id: string) => void;
+  onCancel: () => void;
+}
+
+export function ImportProject({ directory, onSaved, onCancel }: Props) {
+  const [live, setLive] = useState(false);
+  const [managed, setManaged] = useState(false);
+  const [preview, setPreview] = useState<{ view: ImportPreview; scope: object }>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const value = (name: string) => String(values.get(name) ?? '').trim();
+    const list = (name: string) => value(name).split(/[\r\n,]+/u).map((item) => item.trim()).filter(Boolean);
+    const scope = { projectDir: value('root'), plan: value('plan'), completed: list('completed'),
+      git: live || managed, live, write: list('write'), rememberQuota: live && values.has('quota'),
+      ...(live && value('profile') && { codexHome: value('profile') }),
+      ...((live || managed) && value('remote') && { publishTo: value('remote') }),
+      ...((live || managed) && value('create') && { createPrivate: value('create') }) };
+    setPending(true);
+    setError('');
+    try { setPreview({ view: await api<ImportPreview>('/projects/import', scope), scope }); }
+    catch (issue) { setError((issue as Error).message); }
+    finally { setPending(false); }
+  }
+
+  async function approve() {
+    if (!preview) return;
+    setPending(true);
+    setError('');
+    try {
+      const result = await api<ImportPreview>('/projects/import', { ...preview.scope, digest: preview.view.digest });
+      onSaved(result.project);
+    } catch (issue) { setError((issue as Error).message); }
+    finally { setPending(false); }
+  }
+
+  return <section className="panel import" aria-labelledby="import-title">
+    <div className="panel-heading"><h2 id="import-title">Importer un projet</h2><button onClick={onCancel}>Fermer</button></div>
+    {error && <p className="banner error" role="alert">{error}</p>}
+    <form onSubmit={(event) => void submit(event)} hidden={!!preview}>
+      <div className="fields">
+        <label>Dossier du projet<input name="root" defaultValue={directory} placeholder="C:\Projets\mon-app" required /></label>
+        <label>Manifeste des phases<input name="plan" defaultValue="devpilot.plan.json" required /></label>
+      </div>
+      <p className="muted">Versionnez le manifeste et le cahier des charges dans le projet. Indiquez uniquement les phases déjà vérifiées.</p>
+      <label>Phases validées avant l’import <input name="completed" placeholder="phase-01, phase-02" /></label>
+      <fieldset><legend>Mode d’exécution</legend>
+        <label className="choice"><input type="radio" name="mode" checked={!live} onChange={() => setLive(false)} /> Simulateur</label>
+        <label className="choice"><input type="radio" name="mode" checked={live} onChange={() => setLive(true)} /> Codex avec ChatGPT</label>
+      </fieldset>
+      {!live && <label className="choice"><input type="checkbox" checked={managed} onChange={(event) => setManaged(event.target.checked)} /> Utiliser un worktree Git</label>}
+      {live && <>
+        <label>Chemin du profil Codex dédié<input name="profile" required placeholder="C:\Users\vous\AppData\Local\DevPilot-Codex-Pilote" /></label>
+        <p className="muted">Connectez d’abord ce profil avec <code>codex login</code>. Les propositions sont soumises à votre revue dans un worktree.</p>
+        <label className="choice"><input type="checkbox" name="quota" /> Autoriser le quota inclus de ChatGPT pour les futurs lancements de ce périmètre</label>
+      </>}
+      {(live || managed) && <>
+        <label>Fichiers texte autorisés, un par ligne<textarea name="write" rows={3} required={live} placeholder="src/feature.ts" /></label>
+        <details><summary>Publication GitHub</summary>
+          <p className="muted">La publication dépend aussi de la politique du manifeste. Choisissez au plus une destination.</p>
+          <div className="fields">
+            <label>Dépôt GitHub existant<input name="remote" type="url" placeholder="https://github.com/compte/depot.git" /></label>
+            <label>Dépôt privé à créer<input name="create" placeholder="compte/depot" /></label>
+          </div>
+        </details>
+      </>}
+      <button className="primary" disabled={pending}>{pending ? 'Vérification…' : 'Prévisualiser'}</button>
+    </form>
+    {preview && <div>
+      <h3>{preview.view.project}</h3>
+      <p className="path">{preview.view.directory}</p>
+      <dl className="facts">
+        <div><dt>Prochaine phase</dt><dd>{preview.view.nextPhase ?? 'Toutes validées à l’import'}</dd></div>
+        <div><dt>Branche source</dt><dd>{preview.view.branch ?? '—'}</dd></div>
+        <div><dt>Quota durable</dt><dd>{preview.view.allowsIncludedQuota ? 'Demandé' : 'Non demandé'}</dd></div>
+        <div><dt>Publication</dt><dd>{preview.view.git?.destination ? JSON.stringify(preview.view.git.destination) : 'Désactivée'}</dd></div>
+        {preview.view.git && <div><dt>Commit de base</dt><dd><code>{preview.view.git.base}</code></dd></div>}
+        {preview.view.git?.profile && <div><dt>Profil Codex</dt><dd className="path">{preview.view.git.profile}</dd></div>}
+      </dl>
+      {!!preview.view.git?.writes.length && <p>Fichiers autorisés <code>{preview.view.git.writes.join(', ')}</code></p>}
+      {preview.view.order.map((phase) => <details key={phase.id} open>
+        <summary>{phase.title}{preview.view.imported.includes(phase.id) && ' · validée à l’import'}</summary>
+        <ul>{phase.acceptance.map((criterion) => <li key={criterion}>{criterion}</li>)}</ul>
+        {phase.checks.map((check) => <p key={check.id}><code>{[check.command, ...check.args].join(' ')}</code> · {check.timeoutSec} s
+          {check.executable && <small className="path">{[check.executable, ...(check.launcher ?? [])].join(' ')}</small>}</p>)}
+      </details>)}
+      <p className="muted">Les contrôles approuvés s’exécutent localement avec vos droits. L’import enregistre la portée affichée. Vous choisissez ensuite quand lancer le projet.</p>
+      <div className="actions"><button onClick={() => { setPreview(undefined); setError(''); }}>Modifier</button>
+        <button className="primary" disabled={pending} onClick={() => void approve()}>Approuver l’import</button></div>
+    </div>}
+  </section>;
+}
