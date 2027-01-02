@@ -1,6 +1,6 @@
 # DevPilot
 
-DevPilot prépare l’orchestration locale de projets avec Codex. La phase 1 vérifie la communication avec le serveur officiel. La phase 2 importe un manifeste, enchaîne des tours simulés et exécute les contrôles locaux approuvés. DevPilot est un projet indépendant.
+DevPilot orchestre localement les phases d’un projet avec Codex. Il applique les autorisations du projet, exécute les contrôles, reprend les runs interrompus et affiche la file, le quota et les preuves dans un tableau de bord local. DevPilot est un projet indépendant.
 
 ## Installation locale
 
@@ -9,8 +9,13 @@ Utiliser Node.js 24 LTS à partir de 24.14.0, npm et Git. Pour le diagnostic ré
 ```powershell
 npm.cmd ci --ignore-scripts --no-audit
 npm.cmd run build
-npm.cmd run devpilot -- --help
+npm.cmd link --ignore-scripts
+devpilot.cmd --help
 ```
+
+Depuis le dossier d’un projet, lancez `devpilot start`. Au premier lancement, le tableau de bord ouvre l’import du projet. Après approbation, un nouveau `devpilot start` utilise le plan enregistré et le checkpoint existant. Ouvrez `devpilot dashboard` pour suivre et piloter l’exécution. Si PowerShell bloque le shim `.ps1`, utilisez `devpilot.cmd`.
+
+Le [guide du tableau de bord](docs/dashboard.md) présente un premier essai sans compte, puis la configuration d’un vrai projet.
 
 ## Démonstration et diagnostic
 
@@ -66,4 +71,4 @@ npm.cmd test
 npm.cmd run build
 ```
 
-La suite automatisée utilise le faux App Server et fonctionne sans compte OpenAI. Consulter la [décision d’architecture](docs/adr/0001-codex-app-server.md), le [modèle de sécurité](docs/security.md) et le [suivi de phase](docs/IMPLEMENTATION_STATUS.md).
+Pour les tests navigateur, installez Chromium une fois avec `npx.cmd playwright install chromium`, puis lancez `npm.cmd run test:e2e` après la compilation. La suite automatisée utilise le faux App Server et fonctionne sans compte OpenAI. Consulter la [décision d’architecture](docs/adr/0001-codex-app-server.md), le [modèle de sécurité](docs/security.md) et le [suivi de phase](docs/IMPLEMENTATION_STATUS.md).

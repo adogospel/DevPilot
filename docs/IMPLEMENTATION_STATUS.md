@@ -128,4 +128,22 @@ Voir le [guide de validation](validation.md) pour les diagnostics, les plafonds 
 - `f6c9bb8` — `feat(cli): expose scoped MVP runs and publication approvals`
 - Le bilan et le guide complètent la phase 5 sur `devpilot/phase-1`, la branche par défaut de DevPilot.
 
-La phase 6 reste en attente.
+## Phase 6 — Tableau de bord et file de projets
+
+| Livrable | Fonctionnement |
+| --- | --- |
+| Démarrage depuis le projet | `devpilot start` résout le dossier courant, ouvre l’import au premier lancement, puis retrouve le projet et son run. L’import d’un projet en cours valide explicitement un préfixe de phases. |
+| File durable | SQLite conserve l’ordre, l’action et la décision de quota du lancement. Les entrées sont dédupliquées. Le superviseur utilise le verrou d’exécution existant pour éviter les tours simultanés. |
+| Tableau de bord | Interface React compilée avec Vite, API Fastify locale, événements SSE, thème clair/sombre, suivi des phases, filtres, validations ciblées, rapports Markdown et notifications locales sur consentement. |
+| Quota et usage | Pourcentages, réinitialisations et compteurs s’affichent lorsque Codex les fournit. Les données du simulateur sont identifiées. Schéma de Codex CLI `0.175.0` contrôlé pour la lecture de quota, le modèle du thread et la notification d’usage. |
+| Simulation reproductible | Le test de publication utilise ses propres paramètres dans un dépôt jetable et fonctionne avec un manifeste d’exemple configuré sans push. |
+
+Le [guide du tableau de bord](dashboard.md) décrit l’installation de la commande et les premiers essais. Les essais automatisés utilisent le simulateur. La planification Windows et la préparation de la distribution relèvent de la phase 7.
+
+### Vérifications et commits
+
+- Trois scénarios Playwright ont été vérifiés sur Chromium sous Windows. Ils couvrent l’import et le démarrage depuis un sous-dossier, le contrôle de l’origine HTTP, l’approbation, les journaux, l’export, la navigation clavier, le thème, le mode déconnecté, la file réordonnable, la pause et l’arrêt du superviseur.
+- Le shim `devpilot.cmd` a été vérifié avec `npm link` dans un préfixe jetable. `node examples/test-mvp.mjs` a confirmé trois commits publiés sur un dépôt bare et la reprise après un refus de push.
+- `bb2f471` — `fix(demo): isolate publication settings from the sample plan`
+- `9f8ff0c` — `feat(core): persist the project queue and provider usage`
+- `b4ce314` — `feat(dashboard): launch and supervise projects locally`

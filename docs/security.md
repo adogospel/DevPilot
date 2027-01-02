@@ -19,3 +19,13 @@ Le pilote Codex réel reçoit la spécification et le contenu des fichiers texte
 La revue d’une proposition porte sur une empreinte du worktree et précède l’exécution des contrôles en mode réel. Les commandes de validation approuvées utilisent les droits locaux du compte et peuvent exécuter le code proposé. Examiner les modifications et utiliser un dossier ou un compte Windows de confiance pour un premier pilote.
 
 La publication utilise une branche de run, un commit créé à partir des fichiers autorisés et une vérification du SHA distant. La recherche de secrets couvre les fichiers modifiés et les objets de l’historique sortant dans des limites explicites de taille. Elle reconnaît des formats connus. L’examen humain reste pertinent avant de publier. Les workflows déjà configurés sur GitHub peuvent réagir à un push autorisé.
+
+## Tableau de bord local
+
+Le serveur se lie à `127.0.0.1` et vérifie l’hôte de chaque requête. Les mutations exigent l’origine du serveur et un corps JSON. Le lien de connexion contient un secret aléatoire dans son fragment, retiré de l’adresse par l’interface. Le navigateur reçoit ensuite un cookie local `HttpOnly` avec `SameSite=Strict`. Le flux SSE requiert la même session et le dashboard ne fournit aucun en-tête d’autorisation CORS. Des règles CSP interdisent la mise en iframe et limitent les scripts et connexions à la même origine.
+
+Un programme qui s’exécute déjà avec vos droits peut accéder à votre état local, à votre navigateur ou au lien affiché dans votre terminal. Conservez le lien pour vous et fermez le serveur quand vous avez terminé de superviser les runs. Le serveur ne publie aucune télémétrie et ne transmet ni les prompts ni les propositions brutes à l’interface.
+
+Le dashboard applique les autorisations du moteur. Un import expose d’abord la portée et exige son empreinte. Une validation humaine est liée au run et à la révision concernés. Pour un pilote réel, une autorisation durable du quota ne s’applique qu’au périmètre approuvé. La lecture des pourcentages et des tokens n’autorise aucune dépense et ne remplace pas le signal d’éligibilité `ordinaryUsageAllowed` du fournisseur. [Protocole Codex App Server](https://learn.chatgpt.com/docs/app-server).
+
+Sous Windows, les registrations, la file, les événements et les décisions restent dans `%LOCALAPPDATA%\DevPilot`. Le dossier voisin `DevPilot-worktrees` contient les worktrees. Avant de supprimer l’état local, arrêtez les runs, fermez le dashboard et sauvegardez l’état et les branches que vous souhaitez conserver. Pour retirer un worktree terminé, utilisez les commandes Git depuis le dépôt source après avoir vérifié ses changements.
