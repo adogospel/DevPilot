@@ -16,7 +16,7 @@
     "setup": "npm install --ignore-scripts --prefer-offline --no-audit --no-fund && npm run build",
     "lint": "eslint packages apps tests playwright.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --maxWorkers=2",
+    "test": "vitest run --dir tests --maxWorkers=2",
     "build": "tsc -p tsconfig.build.json && vite build apps/dashboard --outDir ../../dist/dashboard --emptyOutDir",
     "test:e2e": "playwright test",
     "devpilot": "node dist/packages/cli/src/main.js"
